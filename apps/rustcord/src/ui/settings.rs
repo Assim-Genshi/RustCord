@@ -2615,6 +2615,11 @@ impl RustCord {
             self.prefs.send_button = v;
             self.save_prefs();
         }
+        let ctrl_note = if cfg!(target_os = "macos") { "Cmd + Enter sends and Enter starts a new line, so the Enter that confirms an IME candidate never sends." } else { "Ctrl + Enter sends and Enter starts a new line, so the Enter that confirms an IME candidate never sends." };
+        if let Some(v) = toggle_row(ui, t, "Send with Ctrl + Enter", ctrl_note, self.prefs.ctrl_enter_send) {
+            self.prefs.ctrl_enter_send = v;
+            self.save_prefs();
+        }
 
         section(ui, t, 5, "Typing Effects");
         self.typing_effects(ui, t);
