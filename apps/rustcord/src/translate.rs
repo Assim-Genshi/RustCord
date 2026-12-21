@@ -99,6 +99,10 @@ struct Job {
     context: String,
     from: Option<&'static str>,
     to: &'static str,
+    /// Translate with Google Translate online instead of the offline
+    /// models (the Translate plugin's engine setting; the text is sent
+    /// to Google, which the setting says).
+    google: bool,
 }
 
 pub struct Translator {
@@ -231,13 +235,13 @@ impl Translator {
     /// On a message showing its translation, it goes back to the original
     /// instead.
     #[allow(clippy::too_many_arguments)]
-    pub fn translate(&mut self, ctx: &egui::Context, msg: Id, text: &str, context: String, from: Option<&str>, to: Option<&str>, below: bool) {
+    pub fn translate(&mut self, ctx: &egui::Context, msg: Id, text: &str, context: String, from: Option<&str>, to: Option<&str>, below: bool, google: bool) {
         if self.get(msg, text).is_some_and(|(state, _)| matches!(state, State::Done { .. } | State::Same(_))) {
             self.shown.remove(&msg);
             return;
         }
         let to = to.and_then(tag).unwrap_or_else(interface_language);
-        let job = Job { key: Key::Message(msg), text: text.to_string(), kept: Vec::new(), context, from: from.and_then(tag), to };
+        let job = Job { key: Key::Message(msg), text: text.to_string(), kept: Vec::new(), context, from: from.and_then(tag), to, google };
         let state = self.queue(ctx, job);
         self.shown.insert(msg, Shown { source: fingerprint(text), below, state });
     }
@@ -245,13 +249,13 @@ impl Translator {
     /// Translate the message box's `text` (trimmed) in `channel` before
     /// it's sent: from `from` (detected if `None`) into `to`, keeping the
     /// `kept` byte ranges (its mentions) as they are.
-    pub fn translate_outgoing(&mut self, ctx: &egui::Context, channel: Id, text: &str, kept: Vec<Range<usize>>, from: Option<&str>, to: &str) {
+    pub fn translate_outgoing(&mut self, ctx: &egui::Context, channel: Id, text: &str, kept: Vec<Range<usize>>, from: Option<&str>, to: &str, google: bool) {
         let to = tag(to).unwrap_or("en");
         let mut outgoing = Outgoing::new(text, to);
         self.requests += 1;
         outgoing.request = self.requests;
         // (No context: your messages around it may be translations already.)
-        let job = Job { key: Key::Draft { channel, request: outgoing.request }, text: text.to_string(), kept, context: String::new(), from: from.and_then(tag), to };
+        let job = Job { key: Key::Draft { channel, request: outgoing.request }, text: text.to_string(), kept, context: String::new(), from: from.and_then(tag), to, google };
         outgoing.state = self.queue(ctx, job);
         self.outgoing.insert(channel, outgoing);
     }
@@ -387,6 +391,9 @@ fn translate(job: &Job, held: &mut Held, send: &dyn Fn(State)) -> Result<State, 
     if !pieces.iter().any(|p| p.translate) {
         return Err(crate::i18n::tr("There's nothing to translate in this message").to_string());
     }
+    if job.google {
+        return translate_google(job, &pieces, held, send);
+    }
     let from = match job.from {
         Some(from) => Some(from),
         None => detect(identifier(held), &prose(&pieces), &job.context),
@@ -444,6 +451,149 @@ fn translate(job: &Job, held: &mut Held, send: &dyn Fn(State)) -> Result<State, 
         return Err(crate::i18n::tr("The translation came out empty").to_string());
     }
     Ok(State::Done { text: out, from })
+}
+
+
+/// Translate with Google Translate online (the engine setting): each run
+/// of prose goes to Google, which copes with slang and informal text
+/// better than the offline models. Mentions, links and the rest stay as
+/// they are, as with the offline engine. The language is Google's to
+/// detect when the setting doesn't name it.
+fn translate_google(job: &Job, pieces: &[Piece], held: &mut Held, send: &dyn Fn(State)) -> Result<State, String> {
+    send(State::Working);
+    let mut out = String::with_capacity(job.text.len());
+    let mut from = job.from;
+    for piece in pieces {
+        if !piece.translate {
+            out.push_str(piece.text);
+            continue;
+        }
+        let core = piece.text.trim();
+        let (lead, trail) = (&piece.text[..piece.text.len() - piece.text.trim_start().len()], &piece.text[piece.text.trim_end().len()..]);
+        let (text, detected) = online(job, held, core)?;
+        if from.is_none() {
+            from = detected.as_deref().and_then(tag);
+            if from == Some(job.to) {
+                return Ok(State::Same(job.to));
+            }
+        }
+        out.push_str(lead);
+        out.push_str(&text);
+        out.push_str(trail);
+    }
+    if out.trim().is_empty() {
+        return Err(crate::i18n::tr("The translation came out empty").to_string());
+    }
+    Ok(State::Done { text: out, from: from.unwrap_or(job.to) })
+}
+
+/// One run of prose through an online translator. MyMemory's neural
+/// engine copes with slang and abbreviations ("slv mn, cm c ta bro?")
+/// that Google leaves untouched, so it goes first; its free daily quota
+/// is small, so Google is the fallback when MyMemory can't (quota,
+/// error, or a language pair it doesn't do).
+fn online(job: &Job, held: &mut Held, text: &str) -> Result<(String, Option<String>), String> {
+    // MyMemory needs the source language named; detect it here when the
+    // setting doesn't (the same identifier the offline engine uses).
+    let from = match job.from {
+        Some(from) => Some(from),
+        None => detect(identifier(held), text, ""),
+    };
+    if let Some(from) = from {
+        if from == job.to {
+            return Ok((text.to_string(), Some(from.to_string())));
+        }
+        match mymemory(held, text, from, job.to) {
+            Ok(translated) => return Ok((translated, Some(from.to_string()))),
+            Err(e) => log::info!("translate: MyMemory unavailable ({e}), falling back to Google"),
+        }
+    }
+    google(job, held, text)
+}
+
+/// MyMemory's translation API (no key; a free daily quota per address).
+fn mymemory(held: &mut Held, text: &str, from: &str, to: &str) -> Result<String, String> {
+    let (runtime, client) = network(&mut held.net)?;
+    let body = runtime.block_on(async {
+        client
+            .get("https://api.mymemory.translated.net/get")
+            .query(&[("q", text), ("langpair", &format!("{}|{}", google_tag(from), google_tag(to)))])
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| e.to_string())?
+            .text()
+            .await
+            .map_err(|e| e.to_string())
+    })?;
+    parse_mymemory(&body).ok_or_else(|| "unexpected answer or quota finished".to_string())
+}
+
+/// MyMemory's answer: the translation, unless the free quota is done.
+fn parse_mymemory(body: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    if value.get("quotaFinished").and_then(|v| v.as_bool()) == Some(true) {
+        return None;
+    }
+    let text = value.get("responseData")?.get("translatedText")?.as_str()?;
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// One run of prose through Google Translate, and the language Google
+/// says it's in. This is the web translator's own endpoint, the one
+/// Vencord's Translate uses; there's no key.
+fn google(job: &Job, held: &mut Held, text: &str) -> Result<(String, Option<String>), String> {
+    let failed = |e: &dyn std::fmt::Display| crate::i18n::trf("Google Translate couldn't translate this ({e})", &[("e", e)]);
+    let (runtime, client) = network(&mut held.net)?;
+    let body = runtime
+        .block_on(async {
+            // A POST, not a GET: Google rate-limits the GET form (429)
+            // long before the POST one, and long text fits either way.
+            client
+                .post("https://translate.googleapis.com/translate_a/single")
+                .form(&[("client", "gtx"), ("sl", job.from.map_or("auto", google_tag)), ("tl", google_tag(job.to)), ("dt", "t"), ("q", text)])
+                .timeout(Duration::from_secs(15))
+                .send()
+                .await
+                .and_then(|r| r.error_for_status())
+                .map_err(|e| failed(&e))?
+                .text()
+                .await
+                .map_err(|e| failed(&e))
+        })?;
+    parse_google(&body).ok_or_else(|| failed(&"unexpected answer"))
+}
+
+/// A language tag as Google spells it.
+fn google_tag(tag: &str) -> &str {
+    match tag {
+        "zh-Hans" => "zh-CN",
+        "zh-Hant" => "zh-TW",
+        "nb" => "no",
+        other => other,
+    }
+}
+
+/// Google's answer: `[[["translated","original",...],...],...,"pt",...]`.
+/// The translation is the segments joined; the detected language follows.
+fn parse_google(body: &str) -> Option<(String, Option<String>)> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    let segments = value.get(0)?.as_array()?;
+    let mut text = String::new();
+    for segment in segments {
+        text.push_str(segment.get(0)?.as_str()?);
+    }
+    if text.is_empty() {
+        return None;
+    }
+    let detected = value.get(2).and_then(|v| v.as_str()).map(|s| match s {
+        "zh-CN" => "zh-Hans".to_string(),
+        "zh-TW" => "zh-Hant".to_string(),
+        "no" => "nb".to_string(),
+        other => other.to_string(),
+    });
+    Some((text, detected))
 }
 
 /// The models a translation goes through: the pair's own when there is
@@ -872,6 +1022,23 @@ fn load(dir: &Path, pair: (&'static str, &'static str)) -> Result<Engine, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mymemorys_answer_and_quota() {
+        let body = r#"{"responseData":{"translatedText":"Hey, bro, how's it going?","match":0.85},"quotaFinished":false,"responseStatus":200}"#;
+        assert_eq!(parse_mymemory(body), Some("Hey, bro, how's it going?".to_string()));
+        let done = r#"{"responseData":{"translatedText":"QUERY LENGTH LIMIT EXCEEDED"},"quotaFinished":true}"#;
+        assert_eq!(parse_mymemory(done), None);
+    }
+
+    #[test]
+    fn googles_answer_is_segments_and_a_language() {
+        let body = r#"[[["Where was that bug? ","sb onde tava esse bug? ",null,null,3],["that shit was hard to debug","esse krl tava difícil de debuggar",null,null,3]],null,"pt",null,null,null,null,[]]"#;
+        assert_eq!(parse_google(body), Some(("Where was that bug? that shit was hard to debug".to_string(), Some("pt".to_string()))));
+        assert_eq!(parse_google("<html>Sorry...</html>"), None);
+        assert_eq!(google_tag("zh-Hans"), "zh-CN");
+        assert_eq!(google_tag("pt"), "pt");
+    }
 
     fn kept(text: &str) -> Vec<(&str, bool)> {
         kept_with(text, &[])

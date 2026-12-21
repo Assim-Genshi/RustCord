@@ -564,7 +564,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | AnonymiseFileNames | AnonymiseFileNames | Files you upload get a new name (random letters, one you choose, or the time), keeping the extension and spoiler mark. |
 | Unindent | Unindent | Code blocks you send or edit lose the indentation every line shares. |
 | ReverseImageSearch | ReverseImageSearch | "Reverse Image Search" in a picture's message menu opens it in Google Lens, Yandex, TinEye, Bing, SauceNAO or IQDB. |
-| Translate | Translate | "Translate" on a message's hover bar or menu shows its text in your language, in place of the original and marked as translated, or under it (a setting). It is translated on your PC with Firefox's offline models: no message goes to a translation service. Each language is downloaded once (about 25 MB). |
+| Translate | Translate | "Translate" on a message's hover bar or menu shows its text in your language, in place of the original and marked as translated, or under it (a setting). By default it is translated on your PC with Firefox's offline models: no message goes to a translation service, and each language is downloaded once (about 25 MB). A setting switches the engine to Google Translate online, which handles slang and informal text better, at the cost of sending the text being translated to Google. |
 | SilentMessageToggle | SilentMessageToggle | While it's on, your messages go out silently, like `@silent`. |
 | ReadAllNotificationsButton | ReadAllNotificationsButton | "Read All" under Home marks every server as read. |
 | ShowMeYourName | ShowMeYourName | Usernames beside (or instead of) nicknames in chat. |

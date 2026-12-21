@@ -21,6 +21,17 @@ pub const AUTO_TRANSLATE: &str = "auto_translate";
 pub const CHAT_BAR_BUTTON: &str = "chat_bar_button";
 pub const SEND_SOURCE: &str = "send_source";
 pub const SEND_TARGET: &str = "send_target";
+pub const ENGINE: &str = "engine";
+
+/// The translation engines: Firefox's offline models (the default), or
+/// Google Translate online, which handles slang and informal text better
+/// but sends the text to Google.
+pub const ENGINES: &[(&str, &str)] = &[("firefox", "Firefox (offline, on this PC)"), ("google", "Online: MyMemory + Google (best for slang)")];
+
+/// Whether the settings ask for Google Translate instead of the offline models.
+pub fn use_google(settings: &PluginSettings) -> bool {
+    settings.text(ENGINE).trim().eq_ignore_ascii_case("google")
+}
 
 /// Every language there are models for: its tag and English name (from
 /// `Intl.DisplayNames`), by name.
@@ -118,7 +129,7 @@ impl Plugin for Translate {
         PluginMeta {
             id: ID,
             name: "Translate",
-            description: "Adds \"Translate\" to messages: their text, in your language, in place of the original (or under it). With Auto Translate, your own messages are translated before they're sent. It's translated on this PC with Firefox's offline models, so no message is sent anywhere; each language is downloaded once (about 25 MB).",
+            description: "Adds \"Translate\" to messages: their text, in your language, in place of the original (or under it). With Auto Translate, your own messages are translated before they're sent. By default it's translated on this PC with Firefox's offline models, so no message is sent anywhere; each language is downloaded once (about 25 MB). A setting switches to online translation (MyMemory, then Google), which handles slang better but sends the text to those services.",
             authors: &["RustCord", "MidnightKingg"],
             vencord_equivalent: Some("Translate"),
             default_enabled: false,
@@ -128,6 +139,7 @@ impl Plugin for Translate {
 
     fn settings(&self) -> Vec<SettingDef> {
         vec![
+            SettingDef::select(ENGINE, "Translation engine", "Firefox translates on this PC with offline models, so no message is sent anywhere. Online translation (MyMemory first, Google as fallback) handles slang and abbreviations much better, but the text being translated is sent to those services.", "firefox", ENGINES),
             SettingDef::select("target", "Translate into", "The language messages are translated into.", "auto", &TARGETS),
             SettingDef::select("source", "Translate from", "The language messages are in. Detecting it can mistake a very short message for another language.", "auto", &SOURCES),
             SettingDef::bool(
@@ -163,6 +175,7 @@ impl Plugin for Translate {
             from: language(&cx.settings.text("source")),
             to: language(&cx.settings.text("target")),
             below: cx.settings.bool("below"),
+            google: use_google(&cx.settings),
         }
     }
 }

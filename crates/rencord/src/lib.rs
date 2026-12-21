@@ -105,7 +105,7 @@ pub enum ActionOutcome {
     /// Translate the message's text on this PC: from a language tag ("pt")
     /// or the one it's in (`None`), into one or RustCord's language
     /// (`None`). It takes the text's place, or with `below` shows under it.
-    Translate { from: Option<String>, to: Option<String>, below: bool },
+    Translate { from: Option<String>, to: Option<String>, below: bool, google: bool },
 }
 
 /// A Rencord plugin. Every hook has a no-op default, so a plugin only
