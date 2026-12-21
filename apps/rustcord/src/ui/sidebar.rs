@@ -3205,6 +3205,8 @@ impl RustCord {
         let (mut toggle_mute, mut toggle_deaf) = (false, false);
         let mut menu_toggle: Option<(super::voice_menu::VoiceMenuKind, Rect)> = None;
         let status_emoji = self.my_status_emoji().filter(|_| self.conn == ConnState::Online);
+        // What you're doing (a song, a game), then your custom status, as Discord shows it here.
+        let doing = (self.conn == ConnState::Online).then(|| super::SubLine::own(&self.store.my_activities, status_emoji.clone(), self.store.my_custom.as_ref().map_or("", |cs| cs.text.as_str()))).flatten();
         let show_game_toggle = self.rencord.enabled("GameActivityToggle").is_some();
         let mut toggle_game = false;
         let cy = row.center().y;
@@ -3214,7 +3216,10 @@ impl RustCord {
         let buttons_left = row.right() - 13.0 - if show_game_toggle { 186.0 } else { 146.0 };
         let area = Rect::from_min_max(pos2(row.left() + 8.0, cy - 23.5), pos2(buttons_left - 8.0, cy + 23.5));
         let resp = ui.interact(area, ui.id().with("panel_account"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        super::a11y(&resp, egui::WidgetType::Button, format_args!("{name}, {sub}"));
+        match &doing {
+            Some(doing) => super::a11y(&resp, egui::WidgetType::Button, format_args!("{name}, {doing}")),
+            None => super::a11y(&resp, egui::WidgetType::Button, format_args!("{name}, {sub}")),
+        }
         let palette = me.as_ref().and_then(|m| m.nameplate_color()).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
         let plated = me.as_ref().is_some_and(|m| m.nameplate_url().is_some());
         if let Some(me) = &me {
@@ -3250,21 +3255,42 @@ impl RustCord {
             Some(me) => super::paint_styled_name(&painter, name_pos, Align2::LEFT_CENTER, &name, crate::style::medium(16.0), me, t.header_primary),
             None => painter.text(name_pos, Align2::LEFT_CENTER, &name, crate::style::medium(16.0), t.header_primary),
         };
-        // Like Discord: the status line shows your username while hovered.
+        // Like Discord: the status line shows your username while hovered. It
+        // rolls up from below while the line leaves upwards, each fading, and
+        // back when you leave (Discord's `hoverRoll`, read from the web app
+        // 2026-12-21: `transition: all .22s ease`, only with full motion).
         let sub_y = cy + 11.5;
         let small = crate::style::medium(12.0);
-        match (&me, resp.hovered()) {
-            (Some(me), true) => {
-                painter.text(pos2(av.right() + 8.0, sub_y), Align2::LEFT_CENTER, crate::streamer::username(me), small, t.interactive_normal);
-            }
-            _ => {
-                let mut x = av.right() + 8.0;
-                if let Some(url) = &status_emoji {
-                    egui::Image::new(url.as_str()).paint_at(ui, Rect::from_center_size(pos2(x + 7.0, sub_y), vec2(14.0, 14.0)));
-                    x += 18.0;
+        let left = av.right() + 8.0;
+        let showing_username = me.is_some() && resp.hovered();
+        let rolled = if super::motion::enabled() {
+            ui.ctx().animate_bool_with_time_and_easing(ui.id().with("panel_account_line"), showing_username, 0.22, super::motion::ease)
+        } else {
+            f32::from(showing_username)
+        };
+        let (line_dy, username_dy) = account_line_slide(rolled);
+        let clipped = painter.with_clip_rect(Rect::from_min_max(pos2(area.left(), sub_y - 8.0), pos2(area.right(), sub_y + 8.0)));
+        if rolled < 1.0 {
+            let mut line = clipped.clone();
+            line.set_opacity(1.0 - rolled);
+            let y = sub_y + line_dy;
+            match doing {
+                Some(doing) => doing.fit(ui, area.right() - left).paint(ui, &line, pos2(left, y), t.interactive_normal),
+                None => {
+                    let mut x = left;
+                    if let Some(url) = &status_emoji {
+                        super::paint_line_emoji(ui, &line, url, pos2(x + 7.0, y));
+                        x += 18.0;
+                    }
+                    line.text(pos2(x, y), Align2::LEFT_CENTER, super::elide_text_emoji(ui, &sub, &small, area.right() - x), small.clone(), t.interactive_normal);
                 }
-                painter.text(pos2(x, sub_y), Align2::LEFT_CENTER, &sub, small, t.interactive_normal);
             }
+        }
+        if let Some(me) = me.as_ref().filter(|_| rolled > 0.0) {
+            let mut line = clipped;
+            line.set_opacity(rolled);
+            let username = crate::streamer::username(me);
+            line.text(pos2(left, sub_y + username_dy), Align2::LEFT_CENTER, super::elide_text_emoji(ui, &username, &small, area.right() - left), small, t.interactive_normal);
         }
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             open_menu = Some(area.left_top());
@@ -3363,6 +3389,32 @@ impl RustCord {
         if let Some(at) = open_menu {
             self.toggle_account_menu(at);
         }
+    }
+}
+
+/// Where the account panel's two lines sit while its hover animation is `p`
+/// of the way (0 at rest, 1 hovered), as offsets from the line's place: the
+/// status line leaves upwards while your username comes up from below.
+fn account_line_slide(p: f32) -> (f32, f32) {
+    // Discord's `hoverRoll`: translate3d(0, ±107%, 0) of the 16 px line.
+    const TRAVEL: f32 = 16.0 * 1.07;
+    (-p * TRAVEL, (1.0 - p) * TRAVEL)
+}
+
+#[cfg(test)]
+mod account_line_tests {
+    use super::account_line_slide;
+
+    /// Discord's `hoverRoll`: each line travels 107 % of the 16 px line. At
+    /// rest the status line is in place and the username waits below;
+    /// hovered, the username is in place and the status line above; halfway,
+    /// each is halfway there.
+    #[test]
+    fn hovering_slides_the_username_up_into_the_status_line() {
+        let near = |(line, username): (f32, f32), want: (f32, f32)| (line - want.0).abs() < 0.001 && (username - want.1).abs() < 0.001;
+        assert!(near(account_line_slide(0.0), (0.0, 17.12)), "{:?}", account_line_slide(0.0));
+        assert!(near(account_line_slide(0.5), (-8.56, 8.56)), "{:?}", account_line_slide(0.5));
+        assert!(near(account_line_slide(1.0), (-17.12, 0.0)), "{:?}", account_line_slide(1.0));
     }
 }
 
