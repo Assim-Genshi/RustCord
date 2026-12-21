@@ -167,9 +167,10 @@ impl RustCord {
         let known = |id: Id| self.server_sticker(id).map(|(_, s)| s);
         let mut view = FakeView { text: None, stickers: Vec::new(), sticker_files: Vec::new() };
         let mut leaving = Vec::new();
+        let blocks = crate::markdown::parse(&m.content);
+        let links = visible_links(&blocks, o.compound);
         if o.transform_stickers {
-            for word in o.sticker_words(&m.content) {
-                let url = fake::word_url(word);
+            for &url in &links {
                 let item = if let Some((id, name)) = fake::fake_sticker(url) {
                     let s = known(id);
                     let format = s.map_or(if url.contains(".gif") { 4 } else { 1 }, |s| s.format_type);
@@ -183,7 +184,7 @@ impl RustCord {
                 leaving.push(item.id);
                 view.stickers.push(item);
             }
-            for a in m.attachments.iter().filter(|a| gif(a)) {
+            for a in m.attachments.iter().filter(|a| gif(a) && !a.filename.starts_with("SPOILER_")) {
                 if let Some(s) = fake::gif_sticker_id(&a.url).and_then(known) {
                     view.stickers.push(StickerItem { id: s.id, name: s.name.clone(), format_type: s.format_type });
                     view.sticker_files.push(a.id);
@@ -192,7 +193,7 @@ impl RustCord {
         }
         // (Only then: a lone link to another picture keeps Discord's look,
         // the picture without its link.)
-        let emojis = o.transform_emojis && fake::links_emoji(&m.content);
+        let emojis = o.transform_emojis && links.iter().any(|url| fake::fake_emoji(url).is_some());
         if emojis || !leaving.is_empty() {
             view.text = Some(FakeText { emojis, compound: o.compound, stickers: leaving, faked: Vec::new() });
         }
@@ -206,7 +207,12 @@ impl RustCord {
             return false;
         }
         let Some(url) = e.url.as_deref().or(e.image.as_ref().map(|i| i.url.as_str())) else { return false };
-        o.hides_embed(&m.content, url, |id| self.server_sticker(id).is_some())
+        // A preview disappears only if this exact link is actually replaced
+        // in the message, rather than merely looking like a CDN emoji URL.
+        let recognised = (o.transform_emojis && fake::fake_emoji(url).is_some())
+            || (o.transform_stickers && (fake::fake_sticker(url).is_some()
+                || fake::gif_sticker_id(url).is_some_and(|id| self.server_sticker(id).is_some())));
+        recognised && visible_links(&crate::markdown::parse(&m.content), o.compound).contains(&url)
     }
 
     /// The parsed message with FakeNitro's links drawn as emoji (and
@@ -310,13 +316,35 @@ impl RustCord {
     }
 }
 
+/// A visible link that can be replaced with media. Honour explicit
+/// no-preview links and spoiler formatting even in compound sentences.
+fn visible_link(inline: &Inline) -> Option<&str> {
+    match inline {
+        Inline::Link { url, style, .. } if style.spoiler.is_none() && !style.no_preview => Some(url.as_str()),
+        _ => None,
+    }
+}
+
+fn one_link(blocks: &[Block]) -> bool {
+    matches!(blocks, [Block::Line { inlines, .. }] if inlines.len() == 1 && visible_link(&inlines[0]).is_some())
+}
+
+fn visible_links(blocks: &[Block], compound: bool) -> Vec<&str> {
+    if !compound && !one_link(blocks) {
+        return Vec::new();
+    }
+    blocks.iter().filter_map(|block| match block {
+        Block::Line { inlines, .. } => Some(inlines.as_slice()),
+        _ => None,
+    }).flatten().filter_map(visible_link).collect()
+}
+
 /// [`RustCord::fake_nitro_blocks`]: the blocks, and the emoji drawn from links.
 /// Without compound sentences only a message that is one link changes.
 /// Spoilered links stay links, as in Vencord (they're inside a spoiler there).
 fn transform_blocks(blocks: Vec<Block>, f: &FakeText, name_of: impl Fn(Id) -> Option<String>) -> (Vec<Block>, Vec<Id>) {
-    let one_link = matches!(blocks.as_slice(), [Block::Line { inlines, .. }] if inlines.len() == 1);
     let mut faked = Vec::new();
-    if !f.compound && !one_link {
+    if !f.compound && !one_link(&blocks) {
         return (blocks, faked);
     }
     let blocks = blocks
@@ -327,10 +355,7 @@ fn transform_blocks(blocks: Vec<Block>, f: &FakeText, name_of: impl Fn(Id) -> Op
             let inlines: Vec<Inline> = inlines
                 .into_iter()
                 .filter_map(|i| {
-                    let Inline::Link { url, style, .. } = &i else { return Some(i) };
-                    if style.spoiler.is_some() {
-                        return Some(i);
-                    }
+                    let Some(url) = visible_link(&i) else { return Some(i) };
                     if let Some(id) = fake::fake_sticker(url).map(|(id, _)| id).or_else(|| fake::gif_sticker_id(url)) {
                         if f.stickers.contains(&id) {
                             return None;
@@ -431,6 +456,30 @@ mod tests {
         // Not drawn as a sticker (not in the list): the link stays.
         let (blocks, _) = transform_blocks(parse("https://media.discordapp.net/stickers/9.png?size=160"), &text(Vec::new(), false), |_| None);
         assert_eq!(blocks.len(), 1);
+    }
+
+    #[test]
+    fn masked_sticker_labels_with_spaces_are_kept_together() {
+        let msg = "hello [Big Wave](https://media.discordapp.net/stickers/9.png)!";
+        let blocks = parse(msg);
+        assert_eq!(visible_links(&blocks, true), vec!["https://media.discordapp.net/stickers/9.png"]);
+        assert!(visible_links(&blocks, false).is_empty());
+    }
+
+    #[test]
+    fn hidden_and_code_links_are_never_replaced() {
+        let url = "https://cdn.discordapp.com/emojis/2.png";
+        for msg in [format!("<{url}>"), format!("||<{url}>||"), format!("||{url}||"), format!("`{url}`"), format!("```\n{url}\n```")] {
+            let blocks = parse(&msg);
+            assert!(visible_links(&blocks, true).is_empty(), "{msg}");
+            let (drawn, faked) = transform_blocks(blocks.clone(), &text(Vec::new(), true), |_| None);
+            assert_eq!(drawn, blocks, "{msg}");
+            assert!(faked.is_empty());
+        }
+        let long = format!("<{url}?name={}>", "a".repeat(160));
+        assert!(visible_links(&parse(&long), true).is_empty());
+        let blocks = parse(&format!("||<{url}>||"));
+        assert!(matches!(&blocks[..], [Block::Line { inlines, .. }] if matches!(&inlines[..], [Inline::Link { style, .. }] if style.spoiler.is_some() && style.no_preview)));
     }
 
     /// A 4x4 APNG: a red frame, then a clear one (100 ms each).

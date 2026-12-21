@@ -9,6 +9,8 @@ pub struct Style {
     pub underline: bool,
     pub strike: bool,
     pub code: bool,
+    /// A link wrapped in angle brackets requests no preview.
+    pub no_preview: bool,
     /// Index of the spoiler this text belongs to (for click-to-reveal).
     pub spoiler: Option<usize>,
 }
@@ -242,7 +244,8 @@ fn toggle(st: &mut Style, m: Marker, spoilers: &mut usize) {
 }
 
 fn parse_angle(chars: &[char]) -> Option<(Inline, usize)> {
-    let end = chars.iter().take(120).position(|c| *c == '>')?;
+    let limit = if starts(chars, 1, "https://") || starts(chars, 1, "http://") { 2048 } else { 120 };
+    let end = chars.iter().take(limit).position(|c| *c == '>')?;
     let inner: String = chars[1..end].iter().collect();
     let len = end + 1;
     let digits = |s: &str| s.parse::<u64>().ok().map(Id);
@@ -281,7 +284,7 @@ fn parse_angle(chars: &[char]) -> Option<(Inline, usize)> {
         let (name, id) = body.split_once(':')?;
         Inline::Emoji { name: name.to_string(), id: digits(id)?, animated }
     } else if inner.starts_with("http://") || inner.starts_with("https://") {
-        Inline::Link { text: inner.clone(), url: inner, style: Style::default() }
+        Inline::Link { text: inner.clone(), url: inner, style: Style { no_preview: true, ..Style::default() } }
     } else {
         return None;
     };
@@ -343,8 +346,11 @@ pub fn parse_inline(s: &str, spoilers: &mut usize) -> Vec<Inline> {
         }
 
         if c == '<' {
-            if let Some((inline, len)) = parse_angle(&chars[i..]) {
+            if let Some((mut inline, len)) = parse_angle(&chars[i..]) {
                 flush!();
+                if let Inline::Link { style, .. } = &mut inline {
+                    *style = Style { no_preview: true, ..st.clone() };
+                }
                 out.push(inline);
                 i += len;
                 continue;

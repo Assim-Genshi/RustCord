@@ -595,6 +595,27 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | ServerListIndicators | ServerListIndicators | How many friends are online, or how many servers you're in, under Home. |
 | ShowTimeoutDuration | ShowTimeoutDuration | A clock beside the name of someone in a timeout, with how long it still lasts. |
 | VoiceChatDoubleClick | VoiceChatDoubleClick | Voice channels in the channel list are joined with a double click, so a stray click doesn't connect you. |
+| CopyUserURLs | CopyUserURLs | Copy a user profile link from their context menu. |
+| CopyEmojiMarkdown | CopyEmojiMarkdown | Copy the markup of custom emoji from the emoji picker. |
+| VoiceDownload | VoiceDownload | Open the audio file of a voice message in your browser. |
+| AlwaysExpandRoles | AlwaysExpandRoles | Show all roles in profile popouts without expanding the list. |
+| ForceOwnerCrown | ForceOwnerCrown | Show the actual server owner crown in chat, member lists and profiles, independently of StaffTag. |
+| BetterRoleDot | BetterRoleDot | Copy role colours and optionally show both dots and coloured names. |
+| PlainFolderIcon | PlainFolderIcon | Use a plain folder icon instead of miniature server icons. |
+| NoServerEmojis | NoServerEmojis | Choose which server emoji appear in autocomplete. |
+| QuickMention | QuickMention | Insert a mention of the message author into the composer. |
+| NoTypingAnimation | NoTypingAnimation | Keep typing indicator dots still without disabling typing indicators. |
+| ImageLink | ImageLink | Keep standalone image and GIF links visible above their previews. |
+| NoMosaic | NoMosaic | Show multiple image and video attachments separately instead of as a mosaic. |
+| ShowAllMessageButtons | ShowAllMessageButtons | Expand the message hover toolbar without holding Shift, keeping the More menu. |
+| ViewRaw | ViewRaw | Copy locally cached message, channel and server JSON from context menus. |
+| MessageLatency | MessageLatency | Show estimated send delays when messages have a usable timestamp nonce. |
+| CopyMessageTimestamp | (none) | Copy a message timestamp as Discord full-date markup. |
+| CopyMessageQuote | (none) | Copy message text as a Markdown blockquote without sending anything. |
+| CopyAttachmentLinks | (none) | Copy non-spoiler HTTPS attachment links from a message. |
+| AutoDNDWhilePlaying | AutoDNDWhilePlaying | Set a chosen status while a detected game is running; restore it afterward. Requires Detect Running Games. |
+| OnePingPerDM | OnePingPerDM | Play only one notification sound per unread DM or group DM, with optional mention exceptions. |
+| StreamerModeOnStream | StreamerModeOnStream | Automatically enable Streamer Mode while sharing your own screen in a Discord call. |
 
 Plugins are switched on and configured in **⚙ → Rencord Plugins**. It shows a box for each kind
 of plugin (Messages, Appearance, Servers & Channels, Friends & Profiles, Voice & Video, Media,

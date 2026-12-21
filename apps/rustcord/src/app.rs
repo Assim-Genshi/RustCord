@@ -656,6 +656,9 @@ pub struct RustCord {
     pub settings_retry: Option<(Instant, u32)>,
     /// Detect Running Games (Settings → Experimental) and Registered Games.
     pub games: crate::games::Games,
+    pub auto_game_status: rencord::plugins::session_override::SessionOverride<String>,
+    pub stream_mode_override: rencord::plugins::session_override::SessionOverride<bool>,
+    pub streamer_auto_deferred: Option<bool>,
     /// When Spotify was last looked at (for "Listening to Spotify").
     pub spotify_at: Option<Instant>,
     /// The gateway session is new: what Spotify plays must be sent even if unchanged.
@@ -1128,6 +1131,9 @@ impl RustCord {
             rpc_due: None,
             settings_retry: None,
             games: Default::default(),
+            auto_game_status: Default::default(),
+            stream_mode_override: Default::default(),
+            streamer_auto_deferred: None,
             spotify_at: None,
             spotify_fresh: false,
             soundcloud_sent: None,
@@ -1891,6 +1897,9 @@ impl RustCord {
 
     fn reset_session(&mut self) {
         self.rencord.external = Default::default();
+        self.auto_game_status = Default::default();
+        self.streamer_auto_deferred = None;
+        self.restore_streamer_mode_on_stream();
         self.store = Store::default();
         self.registry.clear();
         self.registry_unsaved = None;
@@ -2790,6 +2799,13 @@ impl RustCord {
                 } else {
                     msg.content.clone()
                 };
+                let suppress_sound = self.rencord.enabled(rencord::plugins::one_ping_per_dm::ID).is_some_and(|plugin| {
+                    self.store.channels.get(&channel).is_some_and(|c| rencord::plugins::one_ping_per_dm::suppress(
+                        c.kind, self.store.is_unread(channel),
+                        self.store.me_id().is_some_and(|me| msg.mentions.iter().any(|u| u.id == me)),
+                        msg.mention_everyone, &plugin.settings,
+                    ))
+                });
                 let alert = (self.store.should_alert(&msg) && !ephemeral).then(|| (msg.guild_id, self.store.nick_in(None, Some(channel), author).unwrap_or_else(|| crate::streamer::author(&msg).into_owned()), text, msg.author.avatar_or_default(128)));
                 if let Some(c) = self.store.channels.get_mut(&channel).filter(|_| !ephemeral) {
                     c.last_message_id = Some(msg.id);
@@ -2820,7 +2836,7 @@ impl RustCord {
                     self.store.read_states.entry(channel).or_default().mentions += 1;
                 }
                 if let Some((guild, who, text, avatar)) = alert {
-                    self.message_alert(guild, channel, author, &who, &text, avatar);
+                    self.message_alert(guild, channel, author, &who, &text, avatar, suppress_sound);
                 }
             }
             // Your settings changed (here or in another Discord app).
@@ -4689,6 +4705,19 @@ impl RustCord {
         match outcome {
             rencord::ActionOutcome::RemoveMessage => self.store.remove_message(channel, msg),
             rencord::ActionOutcome::OpenUrl(url) if url.starts_with("https://") => self.ctx.open_url(egui::OpenUrl::new_tab(url)),
+            rencord::ActionOutcome::CopyText(text) => self.ctx.copy_text(text),
+            rencord::ActionOutcome::InsertMention(user) => {
+                if self.store.channels.get(&channel).is_some_and(|c| self.store.can_send(c)) {
+                    let draft = self.drafts.entry(channel).or_default();
+                    rencord::plugins::quick_mention::append(draft, user);
+                    let caret = draft.chars().count();
+                    let id = egui::Id::new(("composer", channel.0));
+                    let mut state = egui::TextEdit::load_state(&self.ctx, id).unwrap_or_default();
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(caret))));
+                    state.store(&self.ctx, id);
+                    self.compose.focus_composer = true;
+                }
+            }
             rencord::ActionOutcome::Translate { from, to, below } => {
                 if let Some(m) = self.store.message(channel, msg) {
                     let text = m.content.clone();
@@ -4991,7 +5020,7 @@ impl RustCord {
     /// (Settings → Notifications), unless you're looking at that channel.
     /// `avatar` is the sender's, still and 128 px, as Discord web's
     /// notifications ask for it.
-    fn message_alert(&mut self, guild: Option<Id>, channel: Id, author: Id, who: &str, text: &str, avatar: String) {
+    fn message_alert(&mut self, guild: Option<Id>, channel: Id, author: Id, who: &str, text: &str, avatar: String, suppress_sound: bool) {
         let muted = self.store.channel_muted(channel) || guild.is_some_and(|g| self.store.guild_muted(g));
         let blocked = self.store.relationships.get(&author).is_some_and(|r| r.kind == 2 || r.user_ignored);
         if muted || blocked || self.store.my_status == "dnd" {
@@ -4999,7 +5028,7 @@ impl RustCord {
         }
         let reading = self.screen == Screen::Main && self.current_channel == Some(channel) && self.ctx.input(|i| i.focused) && !self.onboarding_covers_chat();
         let sound = if reading { self.prefs.sound_current_channel } else { self.prefs.sound_message };
-        if sound && self.prefs.sounds_allowed() {
+        if sound && !suppress_sound && self.prefs.sounds_allowed() {
             self.audio.cue(crate::audio::Cue::Message, self.cue_volume());
         }
         if reading || self.prefs.streaming_hides(|p| p.streamer_no_notifications) {
@@ -5789,7 +5818,7 @@ impl RustCord {
         let tone = crate::emoji::skin_tone();
         if tone != self.prefs.skin_tone {
             self.prefs.skin_tone = tone;
-            crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
+            self.save_prefs_disk();
         }
         if self.video_player.is_some() && self.video_channel != self.current_channel {
             self.video_player = None;
@@ -5934,6 +5963,7 @@ impl eframe::App for RustCord {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_nav();
         self.save_window_place();
+        self.restore_streamer_mode_on_stream();
         if self.zoom_unsaved.take().is_some() {
             self.save_prefs();
         }
@@ -6109,12 +6139,14 @@ impl eframe::App for RustCord {
         self.soundcloud_tick();
         self.rpc_tick();
         self.games_tick();
+        self.auto_game_status_tick();
         self.spotify_panel_tick(ctx);
         self.spam_warnings_tick();
         self.saved_tick();
         self.registry_tick();
         self.calls_tick();
         self.streams_tick();
+        self.streamer_mode_on_stream_tick();
         self.overlay_tick(ctx);
         // An AutoMod alert's "Remove Restrictions" finished.
         match self.api_take("automod_clear_raid") {

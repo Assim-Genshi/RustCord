@@ -445,7 +445,11 @@ impl RustCord {
         };
         let here = rules.here;
         let mut hits: Vec<(f64, String, Entry)> = Vec::new();
+        let show_mode = self.rencord.enabled(rencord::plugins::no_server_emojis::ID).map(|p| p.settings.text("shownEmojis"));
         for gid in here.iter().chain(self.store.guild_order.iter().filter(|g| Some(**g) != here)) {
+            if show_mode.as_deref().is_some_and(|mode| !rencord::plugins::no_server_emojis::allows_server(mode, here, *gid)) {
+                continue;
+            }
             let Some(g) = self.store.guilds.get(gid) else { continue };
             let usable = |e: &&discord::model::GuildEmoji| rules.access(*gid, e.animated, e.managed) == crate::features::EmojiAccess::Usable;
             for e in g.guild.emojis.iter().filter(|e| e.available != Some(false) || rules.fake).filter(usable) {

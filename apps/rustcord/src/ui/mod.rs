@@ -518,7 +518,7 @@ impl RustCord {
                 self.prefs.sidebar_width = (sidebar.response.rect.width() + GUILD_BAR).round();
             }
             if dropped {
-                crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
+                self.save_prefs_disk();
             }
             sidebar.response.rect
         };

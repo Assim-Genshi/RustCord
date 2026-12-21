@@ -292,7 +292,7 @@ fn badge_tooltip(ui: &mut Ui, t: &crate::style::Theme, b: &discord::model::Profi
 /// 12 px, then the role's icon. Allocated as one measured widget so wrapping
 /// rows break cleanly. A `removable` one ends in a 24 px × button instead of
 /// its 8 px of padding; returns whether that was clicked.
-fn role_chip(ui: &mut Ui, t: &crate::style::Theme, r: &discord::model::Role, removable: bool, salt: Id, edge: Color32) -> bool {
+fn role_chip(ui: &mut Ui, t: &crate::style::Theme, r: &discord::model::Role, removable: bool, salt: Id, edge: Color32, copy_colour: bool) -> bool {
     let galley = ui.painter().layout_no_wrap(r.name.clone(), FontId::proportional(12.0), t.text_normal);
     let role_icon = r.icon_url().or_else(|| r.unicode_emoji.as_deref().map(crate::emoji::twemoji_url));
     let width = 7.0 + 12.0 + 4.0 + galley.size().x + if role_icon.is_some() { 16.0 } else { 0.0 } + if removable { 24.0 } else { 9.0 };
@@ -303,6 +303,12 @@ fn role_chip(ui: &mut Ui, t: &crate::style::Theme, r: &discord::model::Role, rem
     let dot = pos2(rect.left() + 13.0, rect.center().y);
     let color = if r.color == 0 { t.interactive_normal } else { rgb(r.color) };
     p.circle_filled(dot, 6.0, color);
+    if copy_colour && r.color != 0 {
+        let hit = ui.interact(Rect::from_center_size(dot, vec2(12.0, 12.0)), egui::Id::new(("role_colour", salt.0, r.id.0)), Sense::click());
+        if hit.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Copy role colour").clicked() {
+            ui.ctx().copy_text(rencord::plugins::better_role_dot::hex_colour(r.color));
+        }
+    }
     let x = rect.left() + 23.0;
     p.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley.clone(), t.text_normal);
     if let Some(u) = role_icon {
@@ -2108,7 +2114,7 @@ impl RustCord {
                 }
                 let open_id = egui::Id::new(("roles_open", user.id.0, guild.map(|g| g.0)));
                 let adding_id = egui::Id::new(("roles_adding", user.id.0, guild.map(|g| g.0)));
-                let show_all = !expandable || ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+                let show_all = !expandable || self.rencord.enabled(rencord::plugins::always_expand_roles::ID).is_some() || ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
                 let mut adding = ui.data(|d| d.get_temp::<bool>(adding_id).unwrap_or(false));
                 // The pills' 1 px edge: white 8 % on a profile theme.
                 let edge = if self.theme_colors(user.id, guild).is_some() { crate::style::rgba(255, 255, 255, 20) } else { t.border_subtle };
@@ -2116,7 +2122,7 @@ impl RustCord {
                     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                     let shown = if show_all { guild_roles.len() } else { 3 };
                     for r in guild_roles.iter().take(shown) {
-                        if role_chip(ui, t, r, can_edit(r), user.id, edge) {
+                        if role_chip(ui, t, r, can_edit(r), user.id, edge, self.rencord.enabled(rencord::plugins::better_role_dot::ID).is_some_and(|p| p.settings.bool("copyRoleColorInProfilePopout"))) {
                             if let Some(g) = guild {
                                 out.role_change = Some((g, r.id, false));
                             }
@@ -4153,7 +4159,7 @@ impl RustCord {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                         for r in &guild_roles {
-                            role_chip(ui, &t, r, false, u.id, t.border_subtle);
+                            role_chip(ui, &t, r, false, u.id, t.border_subtle, self.rencord.enabled(rencord::plugins::better_role_dot::ID).is_some_and(|p| p.settings.bool("copyRoleColorInProfilePopout")));
                         }
                     });
                 }

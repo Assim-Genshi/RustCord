@@ -814,8 +814,18 @@ impl RustCord {
 
     /// Save the RustCord-only preferences and apply them.
     pub(crate) fn save_prefs(&self) {
-        crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
+        self.save_prefs_disk();
         crate::features::apply_prefs(&self.prefs);
+    }
+
+    pub(crate) fn save_prefs_disk(&self) {
+        if let Some(original) = self.stream_mode_override.original(&self.prefs.streamer_mode) {
+            let mut prefs = self.prefs.clone();
+            prefs.streamer_mode = *original;
+            crate::features::save_prefs(self.config_dir.as_deref(), &prefs);
+        } else {
+            crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
+        }
     }
 
     pub fn settings_window(&mut self, ctx: &egui::Context) {
@@ -2454,7 +2464,7 @@ impl RustCord {
             if v && current != "light" {
                 self.prefs.theme_dark = current.clone();
             }
-            crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
+            self.save_prefs_disk();
         }
         subheading(ui, t, "Default Themes");
         let mut pick = None;
@@ -2486,7 +2496,7 @@ impl RustCord {
             if k != "light" {
                 self.prefs.theme_dark = k.clone();
             }
-            crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
+            self.save_prefs_disk();
             self.set_base_theme(&k);
             // Discord's names for the same themes.
             let discord = match k.as_str() {
@@ -2534,13 +2544,13 @@ impl RustCord {
         });
         if let Some(c) = new_choice {
             self.prefs.theme_color = c;
-            crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
+            self.save_prefs_disk();
             self.apply_theme();
         }
         ui.add_space(16.0);
         if let Some(v) = toggle_row(ui, t, "Sync theme across my devices", "A theme you pick here is saved to your Discord account, so your other Discord apps switch too.", self.prefs.sync_theme) {
             self.prefs.sync_theme = v;
-            crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
+            self.save_prefs_disk();
         }
         if let Some(v) = toggle_row(ui, t, "Apply theme to other users' profiles", "", self.prefs.profile_theme_sync) {
             self.prefs.profile_theme_sync = v;

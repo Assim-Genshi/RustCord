@@ -42,10 +42,39 @@ impl RustCord {
         // Discord's "Automatically enable Streamer Mode if OBS or XSplit are
         // running": on when one starts, off when the last one quits.
         if let Some(running) = polled.streamer_tools.filter(|_| self.prefs.streamer_auto) {
+            // Own-stream automation takes priority until the stream ends.
+            if self.go_live.is_some() && self.rencord.enabled(rencord::plugins::streamer_mode_on_stream::ID).is_some() {
+                self.streamer_auto_deferred = Some(running);
+                return;
+            }
             if self.prefs.streamer_mode != running {
                 self.prefs.streamer_mode = running;
                 self.save_prefs();
             }
+        }
+    }
+
+    /// Temporarily change the account status while a detected game runs.
+    /// Do not override Invisible or manual changes, nor erase custom status.
+    pub fn auto_game_status_tick(&mut self) {
+        use crate::app::{ConnState, Screen};
+        if self.demo || self.screen != Screen::Main || self.conn != ConnState::Online
+            || self.store.me_id().is_none() || self.status_undo.is_some() { return; }
+        let current = self.store.chosen_status.clone();
+        if !matches!(current.as_str(), "online" | "idle" | "dnd" | "invisible") { return; }
+        let target = self.rencord.enabled(rencord::plugins::auto_dnd_while_playing::ID)
+            .filter(|_| self.games.on && self.games.playing.is_some())
+            .map(|p| {
+                let status = p.settings.text("statusToSet");
+                if matches!(status.as_str(), "online" | "idle" | "dnd" | "invisible") { status } else { "dnd".into() }
+            });
+        // Preserve an existing Invisible session; if this plugin selected
+        // Invisible itself, it can still restore the original status.
+        let target = target.map(|target| if current == "invisible" && self.auto_game_status.original(&current).is_none() {
+            current.clone()
+        } else { target });
+        if let Some(status) = self.auto_game_status.update(current, target) {
+            self.set_status(&status, self.store.my_custom.clone());
         }
     }
 

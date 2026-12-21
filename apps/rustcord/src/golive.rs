@@ -664,6 +664,29 @@ impl RustCord {
             preview: None,
             preview_seq: 0,
         });
+        self.streamer_mode_on_stream_tick();
+    }
+
+    /// Enable Streamer Mode for our own Go Live session (not streams we watch).
+    pub fn streamer_mode_on_stream_tick(&mut self) {
+        let target = (self.go_live.is_some() && self.rencord.enabled(rencord::plugins::streamer_mode_on_stream::ID).is_some()).then_some(true);
+        if target.is_none() {
+            self.restore_streamer_mode_on_stream();
+        } else if let Some(mode) = self.stream_mode_override.update(self.prefs.streamer_mode, target) {
+            self.prefs.streamer_mode = mode;
+            crate::features::apply_prefs(&self.prefs);
+        }
+    }
+
+    pub fn restore_streamer_mode_on_stream(&mut self) {
+        if let Some(mode) = self.stream_mode_override.update(self.prefs.streamer_mode, None) {
+            self.prefs.streamer_mode = mode;
+            crate::features::apply_prefs(&self.prefs);
+        }
+        if let Some(running) = self.streamer_auto_deferred.take().filter(|_| self.prefs.streamer_auto) {
+            self.prefs.streamer_mode = running;
+            self.save_prefs();
+        }
     }
 
     /// Another source, quality or system audio for the stream that's running. The stream
@@ -688,6 +711,7 @@ impl RustCord {
             h.stop();
         }
         self.backend.send(Command::StreamDelete(g.key));
+        self.restore_streamer_mode_on_stream();
     }
 
     // ---- watching ---------------------------------------------------------------
