@@ -751,7 +751,7 @@ pub struct LocalPrefs {
     /// window in place. A change to either triggers a new check.
     pub frame_checked: String,
     /// Discord's "Start Minimized": started at sign-in, RustCord goes
-    /// straight to the tray (Windows, see autostart.rs). Kept while opening
+    /// straight to the tray (Windows and Linux, see autostart.rs). Kept while opening
     /// at sign-in is off, for when it's on again.
     pub start_minimized: bool,
     // ---- Notifications ----

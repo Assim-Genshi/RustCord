@@ -146,7 +146,7 @@ A copy from a package manager is updated by the package manager instead of by Ru
   ```
 
 - **What works:** chat, voice and video calls, Go Live and nearly everything else. Keybinds that
-  work in other apps, the startup settings and video quests are Windows-only for now. The game
+  work in other apps and video quests are Windows-only for now. The game
   overlay is new on Linux: it shows over games under X11 or XWayland while a compositor runs (turn
   it on in **Settings → Game Overlay**). On a Wayland desktop RustCord runs through XWayland.
 - **Spell checking** uses the system's Hunspell dictionaries (for example `hunspell-fr`,

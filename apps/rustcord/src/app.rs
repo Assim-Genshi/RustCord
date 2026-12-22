@@ -707,6 +707,10 @@ pub struct RustCord {
     tray: Option<std::sync::mpsc::Receiver<crate::tray::TrayAction>>,
     /// Whether the tray icon is actually on screen (a Linux panel can restart).
     tray_usable: bool,
+    /// Linux: started minimized before the desktop showed notification-area
+    /// icons, so the window waits minimized and goes there once it does.
+    #[cfg(target_os = "linux")]
+    tray_when_up: bool,
     /// The window is hidden in the notification area.
     window_hidden: bool,
     /// Started at sign-in with "Start RustCord minimized" (Windows): the
@@ -1181,6 +1185,8 @@ impl RustCord {
             rgb: Default::default(),
             tray,
             tray_usable,
+            #[cfg(target_os = "linux")]
+            tray_when_up: false,
             window_hidden: false,
             start_minimized: crate::autostart::started_minimized(),
             quitting: false,
@@ -1588,7 +1594,13 @@ impl RustCord {
                 // Linux: the desktop's notification-area host went away or
                 // came back. Never leave the window hidden without an icon.
                 #[cfg(target_os = "linux")]
-                TrayAction::TrayUp => self.tray_usable = true,
+                TrayAction::TrayUp => {
+                    self.tray_usable = true;
+                    // (Unless you opened the window meanwhile.)
+                    if std::mem::take(&mut self.tray_when_up) && ctx.input(|i| i.viewport().minimized) == Some(true) {
+                        self.hide_to_tray(ctx);
+                    }
+                }
                 #[cfg(target_os = "linux")]
                 TrayAction::TrayDown => {
                     self.tray_usable = false;
@@ -6055,8 +6067,19 @@ impl eframe::App for RustCord {
                     }
                 }
             }
+            #[cfg(target_os = "linux")]
+            if self.start_minimized {
+                ctx.request_repaint();
+            }
         } else if std::mem::take(&mut self.start_minimized) {
             let to_tray = self.tray_available();
+            #[cfg(target_os = "linux")]
+            if to_tray {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                self.tray_when_up = true;
+            }
             crate::tray::start_minimized(self.hwnd, to_tray, self.window_place.is_some_and(|p| p.maximized));
             self.window_hidden = to_tray;
             log::info!("window: started minimized, {}", if to_tray { "in the notification area" } else { "on the taskbar" });

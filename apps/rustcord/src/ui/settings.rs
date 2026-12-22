@@ -2946,11 +2946,11 @@ impl RustCord {
         }
     }
 
-    /// Discord's startup switches (Windows), for an installed RustCord only:
-    /// a copy run from anywhere else never puts itself among what Windows
-    /// starts at sign-in (see autostart.rs). The sign-in entry is written
-    /// only when a switch is flipped.
-    #[cfg(windows)]
+    /// Discord's startup switches (Windows and Linux), for an installed
+    /// RustCord only: a copy run from anywhere else never puts itself among
+    /// what starts at sign-in (see autostart.rs). The sign-in entry is
+    /// written only when a switch is flipped.
+    #[cfg(any(windows, target_os = "linux"))]
     fn startup_rows(&mut self, ui: &mut Ui, t: &Theme) {
         let Some(exe) = crate::updater::installed_exe() else { return };
         let opens = crate::autostart::opens_at_login(exe);
@@ -2972,7 +2972,7 @@ impl RustCord {
         let general = usize::from(cfg!(any(windows, target_os = "linux")));
         if general == 1 {
             section(ui, t, 0, "General");
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             self.startup_rows(ui, t);
             if self.tray_available() {
                 if let Some(v) = toggle_row(ui, t, "Minimize RustCord to System Tray", "Clicking X minimizes RustCord instead of closing it completely.", self.prefs.minimize_to_tray) {
