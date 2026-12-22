@@ -144,7 +144,7 @@ only takes open-source apps. Today it can be built and installed locally, or exp
 single-file bundle. Its runtime brings WebKitGTK 4.1 and GStreamer, so step 1 isn't needed.
 
 ```sh
-flatpak install --user flathub org.gnome.Platform//50 org.gnome.Sdk//50 org.freedesktop.Sdk.Extension.rust-stable//25.08
+flatpak install --user flathub org.gnome.Platform//50 org.gnome.Sdk//50 org.freedesktop.Sdk.Extension.rust-stable//25.08 org.freedesktop.Sdk.Extension.llvm22//25.08
 flatpak-builder --user --install --force-clean build-flatpak packaging/flatpak/app.rustcord.RustCord.yaml
 flatpak run app.rustcord.RustCord
 ```
