@@ -103,11 +103,24 @@ sudo pacman -S webkit2gtk-4.1          # Arch
 
 #### Step 2 — Install RustCord
 
-Download **`RustCord-<version>-linux-x86_64.tar.gz`** from
+**AppImage.** Download **`RustCord-<version>-linux-x86_64.AppImage`** from
+[Releases](https://github.com/VRonGitHub/RustCord/releases/latest) (on ARM64,
+**`RustCord-<version>-linux-aarch64.AppImage`**), make it executable and start it:
+
+```sh
+chmod +x RustCord-<version>-linux-x86_64.AppImage
+./RustCord-<version>-linux-x86_64.AppImage
+```
+
+It uses the system's WebKitGTK 4.1 from step 1 and the system's GStreamer. It doesn't install
+itself in the app menu or update itself: replace the file with a newer release to update. Check
+it first with `sha256sum -c RustCord-<version>-linux-x86_64.AppImage.sha256`.
+
+**Tarball with `install.sh`.** Download **`RustCord-<version>-linux-x86_64.tar.gz`** from
 [Releases](https://github.com/VRonGitHub/RustCord/releases/latest), unpack it and run
-`install.sh`. On ARM64, download **`RustCord-<version>-linux-aarch64.tar.gz`** and use
-`aarch64` in place of `x86_64` below. The script installs RustCord for your account only
-(no root) and adds it to your app menu:
+`install.sh`. On ARM64, use **`RustCord-<version>-linux-aarch64.tar.gz`** and `aarch64` in
+place of `x86_64` below. The script installs RustCord for your account only (no root) and adds
+it to your app menu:
 
 ```sh
 tar -xzf RustCord-<version>-linux-x86_64.tar.gz
@@ -122,6 +135,31 @@ cd RustCord-<version>-linux-x86_64
   ```sh
   sha256sum -c RustCord-<version>-linux-x86_64.tar.gz.sha256
   ```
+
+#### Flatpak (built from this repository)
+
+The Flatpak manifest is `packaging/flatpak/app.rustcord.RustCord.yaml`. It isn't on Flathub yet:
+RustCord's current licence (PolyForm Noncommercial) isn't an open-source licence, and Flathub
+only takes open-source apps. Today it can be built and installed locally, or exported as a
+single-file bundle. Its runtime brings WebKitGTK 4.1 and GStreamer, so step 1 isn't needed.
+
+```sh
+flatpak install --user flathub org.gnome.Platform//50 org.gnome.Sdk//50 org.freedesktop.Sdk.Extension.rust-stable//25.08
+flatpak-builder --user --install --force-clean build-flatpak packaging/flatpak/app.rustcord.RustCord.yaml
+flatpak run app.rustcord.RustCord
+```
+
+To make a bundle to share:
+
+```sh
+flatpak-builder --user --force-clean --repo=flatpak-repo build-flatpak packaging/flatpak/app.rustcord.RustCord.yaml
+flatpak build-bundle flatpak-repo RustCord-<version>-linux-x86_64.flatpak app.rustcord.RustCord
+```
+
+Like the AppImage, it doesn't update itself (RustCord's updater only replaces the `install.sh`
+copy); a Flatpak installed from a repository is updated by `flatpak update`.
+The Flatpak's Cargo sources follow `Cargo.lock` in `packaging/flatpak/cargo-sources.json`;
+regenerate them with `flatpak-cargo-generator.py` when the lock file changes.
 
 #### On Arch: the AUR instead
 
