@@ -754,6 +754,9 @@ pub struct LocalPrefs {
     /// straight to the tray (Windows, see autostart.rs). Kept while opening
     /// at sign-in is off, for when it's on again.
     pub start_minimized: bool,
+    /// Linux: text in the font picked in the desktop's settings instead of
+    /// Discord's.
+    pub desktop_font: bool,
     // ---- Notifications ----
     /// Desktop notifications for DMs and mentions while you're elsewhere.
     pub desktop_notifications: bool,
@@ -969,6 +972,7 @@ impl Default for LocalPrefs {
             window_buttons: None,
             frame_checked: String::new(),
             start_minimized: false,
+            desktop_font: false,
             desktop_notifications: true,
             unread_badge: true,
             taskbar_flashing: true,

@@ -126,6 +126,10 @@ pub struct FontData {
     /// fallback for some scripts only).
     #[cfg_attr(feature = "serde", serde(skip))]
     pub only: Option<fn(char) -> bool>,
+
+    /// RustCord: the weight (400 regular, 700 bold) a variable font is drawn
+    /// in, when it has a weight axis; `None` is the font's default.
+    pub weight: Option<u16>,
 }
 
 impl FontData {
@@ -135,6 +139,7 @@ impl FontData {
             index: 0,
             tweak: Default::default(),
             only: None,
+            weight: None,
         }
     }
 
@@ -144,6 +149,7 @@ impl FontData {
             index: 0,
             tweak: Default::default(),
             only: None,
+            weight: None,
         }
     }
 
@@ -167,6 +173,7 @@ impl PartialEq for FontData {
         (std::ptr::eq(self.font.as_ref(), other.font.as_ref()) || self.font == other.font)
             && self.index == other.index
             && self.tweak == other.tweak
+            && self.weight == other.weight
             && self.only.map(|f| f as usize) == other.only.map(|f| f as usize)
     }
 }
@@ -224,14 +231,21 @@ impl Default for FontTweak {
 // ----------------------------------------------------------------------------
 
 fn ab_glyph_font_from_font_data(name: &str, data: &FontData) -> ab_glyph::FontArc {
+    // RustCord: see [`FontData::weight`].
+    fn in_weight<F: ab_glyph::VariableFont>(mut font: F, weight: Option<u16>) -> F {
+        if let Some(weight) = weight {
+            font.set_variation(b"wght", f32::from(weight));
+        }
+        font
+    }
     match &data.font {
         std::borrow::Cow::Borrowed(bytes) => {
             ab_glyph::FontRef::try_from_slice_and_index(bytes, data.index)
-                .map(ab_glyph::FontArc::from)
+                .map(|font| ab_glyph::FontArc::from(in_weight(font, data.weight)))
         }
         std::borrow::Cow::Owned(bytes) => {
             ab_glyph::FontVec::try_from_vec_and_index(bytes.clone(), data.index)
-                .map(ab_glyph::FontArc::from)
+                .map(|font| ab_glyph::FontArc::from(in_weight(font, data.weight)))
         }
     }
     .unwrap_or_else(|err| panic!("Error parsing {name:?} TTF/OTF font file: {err}"))

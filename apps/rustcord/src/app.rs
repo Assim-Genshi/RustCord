@@ -4949,7 +4949,11 @@ impl RustCord {
         }
         self.theme.apply(&self.ctx);
         // The font it names, if any (#45).
-        let fonts = self.theme_report.as_ref().map(|r| r.fonts.clone()).unwrap_or_default();
+        let mut fonts = self.theme_report.as_ref().map(|r| r.fonts.clone()).unwrap_or_default();
+        // "Use System Font": the desktop's, unless the theme names one.
+        if cfg!(target_os = "linux") && self.prefs.desktop_font && fonts.text.is_empty() {
+            fonts.text = vec![crate::system_fonts::DESKTOP.into()];
+        }
         crate::style::use_theme_fonts(&self.ctx, &fonts);
     }
 
