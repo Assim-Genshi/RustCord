@@ -1673,6 +1673,8 @@ pub struct LocalMeta {
     pub outgoing: Option<std::sync::Arc<OutgoingMessage>>,
     /// Number of files being uploaded with this (pending) message.
     pub uploading: usize,
+    /// A fake message drawn only on this client (Rencord's FakeMessage).
+    pub fake: bool,
 }
 
 /// The call a type-3 system message is about.

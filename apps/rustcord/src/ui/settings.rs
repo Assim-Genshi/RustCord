@@ -121,6 +121,11 @@ pub(super) fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingD
                 });
             });
         }
+        SettingKind::Button => {
+            if Button::critical(def.label).size(Size::Sm).show(ui, t).clicked() {
+                out = Some(SettingValue::Bool(true));
+            }
+        }
     }
     if !def.description.is_empty() {
         ui.label(plugin_search::marked(t, crate::i18n::tr(def.description), words, false, FontId::proportional(12.0), t.text_muted, f32::INFINITY));
