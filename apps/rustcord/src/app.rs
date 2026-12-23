@@ -551,6 +551,9 @@ pub struct RustCord {
     /// Discord's "Reactions" dialog (who reacted with what).
     pub reactions_dialog: Option<crate::ui::reactions::ReactionsDialog>,
     pub message_confirm: Option<(Id, Id, crate::ui::reactions::MessageConfirm)>,
+    /// Rencord's FakeMessage: the open creation dialog and incoming-call screen.
+    pub fake_modal: Option<crate::ui::fake_message_ui::FakeModal>,
+    pub fake_incoming: Option<crate::ui::fake_message_ui::FakeIncoming>,
     /// In-app image / avatar viewer.
     pub viewer: Option<crate::features::Viewer>,
     /// Server cards for server tags, by server.
@@ -1083,6 +1086,8 @@ impl RustCord {
             custom_status_dialog: None,
             reactions_dialog: None,
             message_confirm: None,
+            fake_modal: None,
+            fake_incoming: None,
             viewer: None,
             guild_profiles: HashMap::new(),
             tag_popout: None,
@@ -1734,6 +1739,8 @@ impl RustCord {
         self.golive_ui.message_previews = Default::default();
         self.reactions_dialog = None;
         self.message_confirm = None;
+        self.fake_modal = None;
+        self.fake_incoming = None;
         self.viewer = None;
         self.tag_popout = None;
         self.sticker_popout = None;
@@ -4714,10 +4721,20 @@ impl RustCord {
     }
 
     pub fn run_plugin_action(&mut self, channel: Id, msg: Id, plugin: usize, action: &str) {
+        let mut was_fake = false;
         let outcome = match self.store.message_mut(channel, msg) {
             Some(m) => self.rencord.run_message_action(plugin, action, m),
-            None => return,
+            None => {
+                // A Rencord fake message (FakeMessage) isn't in the store:
+                // hand the plugin its fake copy, then save its new state.
+                let Some(mut fake) = self.rencord.fake_message(channel, msg) else { return };
+                was_fake = true;
+                self.rencord.run_message_action(plugin, action, &mut fake)
+            }
         };
+        if was_fake {
+            self.rencord.save();
+        }
         match outcome {
             rencord::ActionOutcome::RemoveMessage => self.store.remove_message(channel, msg),
             rencord::ActionOutcome::OpenUrl(url) if url.starts_with("https://") => self.ctx.open_url(egui::OpenUrl::new_tab(url)),

@@ -2970,6 +2970,17 @@ impl RustCord {
         // The chat keeps Discord's corners under every UI theme.
         super::ui_theme::keep_as_is(ui);
         let Some(cm) = self.store.messages.get(&ch) else { return };
+        // Rencord's FakeMessage: its fakes are merged for drawing only, never
+        // written into the store or sent anywhere.
+        let fakes = self.rencord.fake_messages(ch);
+        let merged: Vec<&Message> = if fakes.is_empty() {
+            cm.list.iter().collect()
+        } else {
+            let mut all: Vec<&Message> = cm.list.iter().collect();
+            all.extend(fakes.iter());
+            all.sort_by_key(|m| m.id);
+            all
+        };
         // Last frame's toolbar position; the hovered row re-registers it below.
         let prev_toolbar = self.hover_toolbar.take();
         self.msg_focus.begin_list(ch);
@@ -3164,7 +3175,7 @@ impl RustCord {
                 // a height that moved with it made the rows (names, times) jitter.
                 pad_to_whole(ui, origin);
                 // The messages, with the deleted ones still fading in their places.
-                let (mut live, mut leaving) = (cm.list.iter().peekable(), gone.iter().peekable());
+                let (mut live, mut leaving) = (merged.into_iter().peekable(), gone.iter().peekable());
                 let rows = std::iter::from_fn(|| match (live.peek(), leaving.peek()) {
                     (Some(m), Some((g, _))) if g.id < m.id => leaving.next().map(|(g, look)| (g, Some(*look))),
                     (Some(_), _) => live.next().map(|m| (m, None)),
@@ -3183,7 +3194,7 @@ impl RustCord {
                     let mut unread_here = marker == Some(m.id);
                     // A run from someone you blocked or ignored: one row, the
                     // messages under it only once it's opened (Discord web).
-                    let fold_here = if gone_look.is_none() { fold_of(m, relationships) } else { None };
+                    let fold_here = if gone_look.is_none() && !m.meta.fake { fold_of(m, relationships) } else { None };
                     if fold.as_ref().is_some_and(|f| Some(f.kind) != fold_here) {
                         if let Some(f) = fold.take() {
                             f.close(ui, t.bg_message_hover);
@@ -3686,8 +3697,8 @@ impl RustCord {
         const HAS_THREAD: u64 = 1 << 5;
         let t = &self.theme;
         let (ch, id) = (m.channel_id, m.id);
-        let live = !m.meta.deleted && !m.meta.pending && !m.meta.failed;
-        let mine = Some(m.author.id) == me;
+        let live = !m.meta.deleted && !m.meta.pending && !m.meta.failed && !m.meta.fake;
+        let mine = Some(m.author.id) == me && !m.meta.fake;
         let can_edit = live && mine && editable(m);
         // Discord's MessageTypesSets.UNDELETABLE: group DM and call notices.
         let can_delete = live && (mine || self.can_manage_messages(ch)) && !matches!(m.kind, 1..=5 | 21);
@@ -5280,6 +5291,7 @@ impl RustCord {
                 && !m.meta.deleted
                 && !m.meta.pending
                 && !m.meta.failed
+                && !m.meta.fake
                 && ui.ctx().output(|o| o.cursor_icon) != CursorIcon::PointingHand
             {
                 actions.push(UiAction::MarkUnreadFrom { channel: m.channel_id, msg: m.id });
@@ -6703,6 +6715,10 @@ impl RustCord {
                         plus = Some(r);
                     }
                     ui.add_space(16.0);
+                    let fake_w = self.fake_chat_buttons(ui, ch);
+                    if fake_w > 0.0 {
+                        ui.add_space(4.0);
+                    }
 
                     // Gift, GIF, sticker, emoji and Apps sit on the right: 32 px
                     // buttons 8 px apart, 12 px from the edge.
@@ -7029,8 +7045,11 @@ impl RustCord {
             self.submit_command(ch);
         } else if send {
             let text = draft.trim().to_string();
-            // Over Discord's limit the message isn't sent and stays in the box.
-            if let Some((len, limit)) = over_limit(&text, self.store.me.as_ref().and_then(|u| u.premium_type)) {
+            // "/fakemessage" and "/fakecall" (FakeMessage) are commands of
+            // their own: nothing goes to Discord, slowmode or translate.
+            if self.fake_command(ch, &text) {
+                draft.clear();
+            } else if let Some((len, limit)) = over_limit(&text, self.store.me.as_ref().and_then(|u| u.premium_type)) {
                 // Without Nitro Discord offers the message as a file instead
                 // (beside a Nitro ad RustCord leaves out); with it, only the alert.
                 let upload = (limit < 4000 && self.may_attach(ch)).then_some(ch);
@@ -7466,13 +7485,13 @@ impl RustCord {
         let video = super::menu_video(ctx).filter(|_| media.is_none());
         // Opened on a link in the text: its Copy Link / Open Link (the browser).
         let text_link = super::menu_link(ctx).filter(|_| media.is_none() && video.is_none());
-        let Some(m) = self.store.message(cm.channel, cm.msg).cloned() else {
+        let Some(m) = self.store.message(cm.channel, cm.msg).cloned().or_else(|| self.rencord.fake_message(cm.channel, cm.msg)) else {
             self.context_menu = None;
             return;
         };
         let t = self.theme.clone();
-        let mine = Some(m.author.id) == self.store.me_id();
-        let live = !m.meta.deleted && !m.meta.pending && !m.meta.failed;
+        let mine = Some(m.author.id) == self.store.me_id() && !m.meta.fake;
+        let live = !m.meta.deleted && !m.meta.pending && !m.meta.failed && !m.meta.fake;
         let can_pin = self.can_pin(cm.channel);
         let can_react = self.can_add_reactions(cm.channel);
         let moderates = self.can_manage_messages(cm.channel);
@@ -7641,7 +7660,7 @@ impl RustCord {
                                 choice = Some(if speaking { Choice::StopSpeaking } else { Choice::Speak });
                             }
                         }
-                        if (mine || m.meta.failed || (moderates && live)) && !m.meta.deleted {
+                        if (mine || m.meta.failed || (moderates && live)) && !m.meta.deleted && !m.meta.fake {
                             menu_separator(ui, &t);
                             if menu_row(ui, &t, icon::DELETE, "Delete Message", true, false).clicked() {
                                 choice = Some(Choice::Delete);

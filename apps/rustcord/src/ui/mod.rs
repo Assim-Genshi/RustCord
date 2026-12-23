@@ -116,6 +116,7 @@ pub mod typed_shortcuts;
 pub mod toast;
 mod translate_send;
 pub mod voice_message;
+pub mod fake_message_ui;
 
 use crate::app::{RustCord, Screen};
 use crate::dates::{Format, Relative, Shown};
@@ -695,6 +696,7 @@ impl RustCord {
         }
         self.schedule_dialog_ui(ctx);
         self.translate_modal_ui(ctx);
+        self.fake_modal_ui(ctx);
         self.expression_picker_ui(ctx);
         self.app_launcher_ui(ctx);
         self.mention_list_ui(ctx);
@@ -736,6 +738,7 @@ impl RustCord {
             self.camera_confirm_ui(ctx);
         }
         self.video_fullscreen_ui(ctx);
+        self.fake_incoming_ui(ctx);
         self.drop_overlay(ctx);
         self.handle_dropped_files(ctx);
     }
