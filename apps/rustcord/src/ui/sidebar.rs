@@ -14,6 +14,7 @@ use eframe::egui::{
 /// DM menu actions past the plain rows: Unmute, and Mute for each of
 /// [`MUTE_TIMES`] (from `DM_MUTE_FOR` on).
 const DM_UNMUTE: u8 = 13;
+const DM_FAKE_MESSAGE: u8 = 15;
 const DM_MUTE_FOR: u8 = 20;
 /// The DM menu's Favorites rows (after the mute lengths).
 const DM_FAV_ADD: u8 = 40;
@@ -3071,6 +3072,9 @@ impl RustCord {
         rows.push(row(None, "Call", false, true, 3));
         if person.is_some() {
             rows.push(row(None, "Add Note", false, true, 9));
+            if self.rencord.enabled(rencord::plugins::fake_message::ID).is_some() {
+                rows.push(row(None, "Fake Message", false, true, DM_FAKE_MESSAGE));
+            }
         }
         if let Some(label) = nickname_row {
             rows.push(row(None, label, false, true, 7));
@@ -3141,6 +3145,11 @@ impl RustCord {
             Some(9) => {
                 if let Some(user) = person {
                     self.open_full_profile(user, None);
+                }
+            }
+            Some(DM_FAKE_MESSAGE) => {
+                if let Some(user) = person {
+                    self.open_fake_modal(id, Some(user), crate::ui::fake_message_ui::FakeMode::Message);
                 }
             }
             // Asked first, as from the profile.

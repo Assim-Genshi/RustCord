@@ -2720,6 +2720,7 @@ impl RustCord {
         };
 
         let ignored = self.store.relationships.get(&user.id).is_some_and(|r| r.user_ignored);
+        let fake_on = self.rencord.enabled(rencord::plugins::fake_message::ID).is_some();
         enum Pick {
             View,
             Share,
@@ -2727,6 +2728,7 @@ impl RustCord {
             Ignore(bool),
             Block(bool),
             Copy(String),
+            FakeMessage,
         }
         let mut pick = None;
         let mut sub = was_sub;
@@ -2759,6 +2761,9 @@ impl RustCord {
                 }
                 if !user.bot && row(ui, "Share Profile", false, None) {
                     pick = Some(Pick::Share);
+                }
+                if fake_on && row(ui, "Fake Message", false, None) {
+                    pick = Some(Pick::FakeMessage);
                 }
                 if !servers.is_empty() {
                     row(ui, "Invite to Server", false, Some(MoreSub::Invite));
@@ -2847,6 +2852,10 @@ impl RustCord {
             Some(Pick::Block(on)) => self.set_blocked(user.id, on),
             // (Copied without a toast, as on Discord.)
             Some(Pick::Copy(text)) => ctx.copy_text(text),
+            Some(Pick::FakeMessage) => match self.viewport_channel().or(self.current_channel) {
+                Some(ch) => self.open_fake_modal(ch, Some(user), crate::ui::fake_message_ui::FakeMode::Message),
+                None => self.toast(crate::i18n::tr("Open a channel first."), true),
+            },
             None => {}
         }
     }
