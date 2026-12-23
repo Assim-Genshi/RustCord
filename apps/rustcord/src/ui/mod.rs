@@ -78,6 +78,7 @@ mod slash;
 mod typing_fx;
 pub mod ui_theme;
 mod dock;
+pub mod layout;
 pub mod voice_menu;
 pub mod voice_warning;
 pub mod sensitive;
@@ -381,6 +382,7 @@ impl RustCord {
     }
 
     pub fn main_ui(&mut self, ctx: &egui::Context, hidden: bool) {
+        layout::begin_frame(ctx);
         if self.folders_last_guild != self.current_guild {
             self.better_folders_switched();
         }
@@ -737,7 +739,37 @@ impl RustCord {
         }
         self.video_fullscreen_ui(ctx);
         self.drop_overlay(ctx);
+        self.layout_drag_ui(ctx);
         self.handle_dropped_files(ctx);
+    }
+
+    /// The blue outline while a section is dragged (see `ui::layout`).
+    fn layout_drag_ui(&mut self, ctx: &egui::Context) {
+        let Some(section) = layout::active_drag(ctx) else { return };
+        if !layout::grip_present(ctx) {
+            layout::end_drag(ctx);
+            return;
+        }
+        let (pos, released, down, escape) = ctx.input(|i| (i.pointer.interact_pos(), i.pointer.any_released(), i.pointer.primary_down(), i.key_pressed(egui::Key::Escape)));
+        if escape || (!down && !released) {
+            layout::end_drag(ctx);
+            return;
+        }
+        let target = pos.zip(layout::region(ctx)).and_then(|(p, r)| layout::snap(section, p, r, MEMBERS));
+        if released {
+            layout::end_drag(ctx);
+            if let Some(target) = target {
+                if self.prefs.layout.set_dock(section, target.dock) {
+                    crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
+                }
+            }
+            ctx.request_repaint();
+            return;
+        }
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        if let Some(target) = target {
+            layout::paint_preview(ctx, target.rect);
+        }
     }
 
     /// The refreshed user panel: a card floating over the bottom of the server
@@ -757,6 +789,10 @@ impl RustCord {
         // Opened from the header, the list slides in from the window's right
         // edge (Phoenix); the chat makes room for it at once.
         let slide = MEMBERS * (1.0 - motion::progress(&ctx, members_slide(), motion::Spring::SLIDE));
+        // Settings → Appearance → Layout (or dragging the member list's grip):
+        // the member list sits left or right of the chat.
+        let left = self.prefs.layout.sanitized().member_list == layout::Dock::Left;
+        let slide = if left { -slide } else { slide };
         if in_guild_text && self.mod_view_shown() {
             // Mod View takes the member list's place while it's open.
             SidePanel::right("mod_view")
@@ -771,7 +807,9 @@ impl RustCord {
                     self.mod_view_ui(ui);
                 });
         } else if let Some(ch) = group.filter(|_| self.prefs.show_group_members) {
-            SidePanel::right("group_members")
+            let region = ui.available_rect_before_wrap();
+            let panel = if left { SidePanel::left("group_members") } else { SidePanel::right("group_members") };
+            panel
                 .exact_width(MEMBERS)
                 .resizable(false)
                 .show_separator_line(false)
@@ -780,14 +818,20 @@ impl RustCord {
                     slid_in(ui, slide, |ui| {
                         side_surface(&ctx, ui, &t);
                         let r = ui.max_rect();
-                        ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
+                        let x = if left { r.right() - 0.5 } else { r.left() + 0.5 };
+                        ui.painter().vline(x, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
                         self.group_member_list_ui(ui, ch)
-                    })
+                    });
+                    self.layout_grip(ui, &t);
+                    layout::set_region(&ctx, region);
+                    layout::mark_grip(&ctx);
                 });
         } else if in_guild_text && self.current_channel.is_some_and(|ch| {
             if self.is_thread(ch) { self.thread_roster_open(ch) } else { self.prefs.show_members }
         }) {
-            SidePanel::right("member_list")
+            let region = ui.available_rect_before_wrap();
+            let panel = if left { SidePanel::left("member_list") } else { SidePanel::right("member_list") };
+            panel
                 .exact_width(MEMBERS)
                 .resizable(false)
                 .show_separator_line(false)
@@ -795,15 +839,19 @@ impl RustCord {
                 .show_inside(ui, |ui| {
                     slid_in(ui, slide, |ui| {
                         side_surface(&ctx, ui, &t);
-                        // Discord's hairline down its left edge.
+                        // Discord's hairline down the chat side of the panel.
                         let r = ui.max_rect();
-                        ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
+                        let x = if left { r.right() - 0.5 } else { r.left() + 0.5 };
+                        ui.painter().vline(x, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
                         if let Some(ch) = self.current_channel.filter(|&ch| self.is_thread(ch)) {
                             self.thread_roster_ui(ui, ch);
                         } else {
                             self.member_list_ui(ui);
                         }
-                    })
+                    });
+                    self.layout_grip(ui, &t);
+                    layout::set_region(&ctx, region);
+                    layout::mark_grip(&ctx);
                 });
         } else if let Some(user) = self.dm_recipient().filter(|_| self.prefs.show_dm_profile && dm_profile_fits(&ctx)) {
             // Discord's 320 px aside over the chat's own background, the
@@ -818,6 +866,11 @@ impl RustCord {
                     self.dm_profile_panel(ui, &user)
                 });
         }
+    }
+
+    /// The member list's drag grip, top right of its panel.
+    fn layout_grip(&mut self, ui: &mut Ui, t: &Theme) {
+        layout::grip(ui, layout::Section::MemberList, t.bg_hover, t.header_primary).on_hover_text(crate::i18n::tr("Drag the member list to either side of the chat"));
     }
 
     /// The floating user panel's height (Discord's --custom-app-panels-height):
@@ -935,7 +988,7 @@ impl RustCord {
 /// widgets keep their ids when the slide ends.)
 fn slid_in<R>(ui: &mut Ui, dx: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let full = ui.max_rect();
-    let mut inner = ui.new_child(egui::UiBuilder::new().id_salt("slid_in").max_rect(full.translate(vec2(dx.max(0.0).round(), 0.0))).layout(*ui.layout()));
+    let mut inner = ui.new_child(egui::UiBuilder::new().id_salt("slid_in").max_rect(full.translate(vec2(dx.round(), 0.0))).layout(*ui.layout()));
     inner.set_clip_rect(full.intersect(ui.clip_rect()));
     let r = add(&mut inner);
     ui.advance_cursor_after_rect(full);
