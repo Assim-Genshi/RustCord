@@ -660,7 +660,7 @@ const NAV: &[(&str, &[Page])] = &[
         "Experience",
         &[
             page(SettingsTab::VoiceVideo, "Voice & Video", "voice", VOICE_SECTIONS),
-            page(SettingsTab::Appearance, "Appearance", "appearance", &["Theme", "UI Themes", "App Icon", "Messages", "Chat Box", "Typing Effects", "Search", "Streamer Mode"]),
+            page(SettingsTab::Appearance, "Appearance", "appearance", &["Theme", "UI Themes", "App Icon", "Messages", "Chat Box", "Typing Effects", "Search", "Streamer Mode", "Layout"]),
             page(SettingsTab::Accessibility, "Accessibility", "accessibility", &["Text Readability", "Visual Density", "Colour & Contrast", "Reduced Motion", "Audio & Screen Reader"]),
             page(SettingsTab::System, "System", "system", SYSTEM_SECTIONS),
             page(SettingsTab::Language, "Language & Time", "language", &[]),
@@ -2709,6 +2709,22 @@ impl RustCord {
         if let Some(v) = toggle_row(ui, t, "Hide invite links to Discord servers", "While Streamer Mode is on, the code of every invite link in chat is shown as dots.", self.prefs.streamer_hide_invites) {
             self.prefs.streamer_hide_invites = v;
             self.save_prefs();
+        }
+
+        section(ui, t, 8, "Layout");
+        note(ui, t, "Drag the grip at the top of the member list to move it to either side of the chat, or pick a side here.");
+        let dock = self.prefs.layout.sanitized().member_list;
+        for (side, title) in [(crate::ui::layout::Dock::Right, "Member list on the right"), (crate::ui::layout::Dock::Left, "Member list on the left")] {
+            if radio_row(ui, t, title, "", dock == side) && dock != side {
+                if self.prefs.layout.set_dock(crate::ui::layout::Section::MemberList, side) {
+                    self.save_prefs();
+                }
+            }
+        }
+        if button_row(ui, t, "Reset Layout", "Put the member list back on the right, as Discord has it.", "Reset", ButtonKind::Secondary) {
+            if self.prefs.layout.reset() {
+                self.save_prefs();
+            }
         }
     }
 
