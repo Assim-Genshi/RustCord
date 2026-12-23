@@ -1208,6 +1208,15 @@ impl RustCord {
             }
             let mut out = Vec::new();
             if sigil == '@' {
+                // Members RustCord hasn't met yet: asked for as the typed
+                // user / mentionable options ask.
+                if let Some(g) = guild.filter(|_| !q.is_empty()) {
+                    let key = (g, q.clone());
+                    if self.compose.mention_searched.as_ref() != Some(&key) {
+                        self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: q.clone() });
+                        self.compose.mention_searched = Some(key);
+                    }
+                }
                 let mut members: Vec<(u8, Row)> = self
                     .mention_pool(ch)
                     .into_iter()
