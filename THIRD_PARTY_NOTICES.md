@@ -6,6 +6,15 @@ Rencord uses [wasmi](https://github.com/wasmi-labs/wasmi) (MIT or Apache-2.0)
 and [wasmparser](https://github.com/bytecodealliance/wasm-tools) (Apache-2.0
 with LLVM exceptions) to validate and interpret external plugins.
 
+## FakeMessage (Rencord plugin)
+
+Rencord's `FakeMessage` plugin recreates the behaviour of
+[elioflex/fakeMessage](https://github.com/elioflex/fakeMessage), which is
+licensed under GPL-3.0-or-later. That licence is incompatible with
+RustCord's PolyForm Noncommercial licence, so no code was copied: the plugin
+is an independent Rust implementation written from the original's documented
+behaviour and its author is credited in the plugin's `authors`.
+
 ## Serein
 
 Parts of RustCord are adapted from [Serein](https://github.com/ViceVerse-cz/Serein)
