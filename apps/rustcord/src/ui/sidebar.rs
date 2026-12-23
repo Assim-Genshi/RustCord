@@ -1073,7 +1073,7 @@ impl RustCord {
                     axis.gap(ui, 6.0);
                 }
                 // DMs with unread mentions, newest first, each with its count.
-                for id in self.store.dm_list().into_iter().filter(|c| self.store.mentions(*c) > 0) {
+                for id in self.store.dm_list().iter().copied().filter(|c| self.store.mentions(*c) > 0) {
                     let Some(c) = self.store.channels.get(&id) else { continue };
                     let name = self.store.label(c);
                     let r = server_icon(
@@ -2764,14 +2764,14 @@ impl RustCord {
 
         let mut select = None;
         // Pinned DMs first (Discord: its own group, newest message first like the rest).
-        let pinned: Vec<Id> = self.store.dm_list().into_iter().filter(|id| self.store.pinned_dms.contains(id)).collect();
+        let pinned: Vec<Id> = self.store.dm_list().iter().copied().filter(|id| self.store.pinned_dms.contains(id)).collect();
         let mut menu_at: Option<(Id, egui::Pos2)> = None;
         let mut hovered_dm = None;
         let mut close_dm: Option<(Id, bool)> = None;
         let mut leave_group: Option<Id> = None;
         let mut wave_dm: Option<Id> = None;
         let mut order = pinned.clone();
-        order.extend(self.store.dm_list().into_iter().filter(|id| !pinned.contains(id)));
+        order.extend(self.store.dm_list().iter().copied().filter(|id| !pinned.contains(id)));
         for id in order {
             let is_pinned = pinned.contains(&id);
             let Some(c) = self.store.channels.get(&id) else { continue };
