@@ -49,7 +49,7 @@ impl RustCord {
         let reacting = matches!(picker.target, PickerTarget::React { .. });
         // Over Channel Settings and its dialogs (`server_settings_ui` keeps it
         // just above the tag dialog).
-        let order = if matches!(picker.target, PickerTarget::Settings { .. } | PickerTarget::ProfileBio) { Order::Tooltip } else { Order::Foreground };
+        let order = if matches!(picker.target, PickerTarget::Settings { .. } | PickerTarget::ProfileBio | PickerTarget::NewChannelName) { Order::Tooltip } else { Order::Foreground };
         let channel = picker.target.channel(self.compose.poll.as_ref());
         // (FakeNitro unlocks what goes into a message, not reactions. A
         // forum's settings take Unicode emoji and the server's own, animated
@@ -57,7 +57,8 @@ impl RustCord {
         // community content.)
         let rules = match picker.target {
             PickerTarget::Insert { .. } => self.message_emoji_rules(channel),
-            PickerTarget::Settings { slot: crate::features::EmojiSlot::Trait(_), .. } => {
+            PickerTarget::NewChannelName => crate::features::EmojiRules { here: None, nitro: false, external: false, fake: false },
+            PickerTarget::Settings { slot, .. } if slot.unicode_only() => {
                 crate::features::EmojiRules { here: None, nitro: false, external: false, fake: false }
             }
             PickerTarget::Settings { .. } => crate::features::EmojiRules { nitro: true, external: false, ..self.emoji_rules(channel) },
@@ -144,7 +145,7 @@ impl RustCord {
 
         // (channel id, label, sublabel, avatar url, is_dm)
         let mut dests: Vec<(Id, String, String, Option<String>, bool)> = Vec::new();
-        for id in self.store.dm_list() {
+        for id in self.store.dm_list().iter().copied() {
             let Some(c) = self.store.channels.get(&id) else { continue };
             let avatar = (c.kind == channel_kind::DM)
                 .then(|| c.recipients.first().map(|u| u.avatar_or_default(64)))

@@ -146,7 +146,7 @@ A copy from a package manager is updated by the package manager instead of by Ru
   ```
 
 - **What works:** chat, voice and video calls, Go Live and nearly everything else. Keybinds that
-  work in other apps, the startup settings and video quests are Windows-only for now. The game
+  work in other apps and video quests are Windows-only for now. The game
   overlay is new on Linux: it shows over games under X11 or XWayland while a compositor runs (turn
   it on in **Settings → Game Overlay**). On a Wayland desktop RustCord runs through XWayland.
 - **Spell checking** uses the system's Hunspell dictionaries (for example `hunspell-fr`,
@@ -223,7 +223,7 @@ xattr -dr com.apple.quarantine /Applications/RustCord.app
 <a id="highlights"></a>
 ## ⚡ Highlights
 
-- 🪶 **Light:** one native process, idling around 50 MB of RAM in the background and well under 1% CPU.
+- 🪶 **Light:** one native process, idling around 50 MB of RAM in the background on Windows and well under 1% CPU.
 - 🚀 **Fast:** your servers are on screen about a third of a second after you start it.
 - 🎨 **Looks like Discord:** Discord's layout, icons, font, colours, Nitro gradient themes and menus, rebuilt natively.
 - 🎙️ **Voice, video and Go Live:** calls with noise suppression and echo cancellation, camera, screen sharing up to 60 fps, soundboard.
@@ -260,6 +260,7 @@ Measured with RustCord 0.4.36 (release build) on Windows 11, logged in to a real
 | --- | --- |
 | Processes | **1** (plus WebView2 only while you log in) |
 | RAM, idle in the background | **~50 MB** working set, ~250 MB private |
+| RAM, idle on Linux (0.4.54, measured by a user) | ~105 MB of its own, ~245 MB resident with the libraries it maps |
 | CPU, idle | **0.2–1 %** of one core |
 | Account on screen after start | **~0.35 s** |
 | Installer download | **~60 MB** (the programs are stored uncompressed, so antivirus programs see what they are) |
@@ -566,11 +567,11 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | SendTimestamps | SendTimestamps | Write `HH:MM` in a message and it becomes a live Discord timestamp for today, or tomorrow if the time has passed. |
 | MemberCount | MemberCount | How many people a server has, and how many are online, in its server-list tooltip and at the top of the member list. |
 | PlatformIndicators | PlatformIndicators | Which devices people are on (desktop, mobile, web or console), beside their names in the member list, DMs and chat. |
-| AnonymiseFileNames | AnonymiseFileNames | Files you upload get a new name (random letters, one you choose, or the time), keeping the extension and spoiler mark. |
+| AnonymiseFileNames | AnonymiseFileNames | Files you upload get a new name (random letters, one you choose, or the time), keeping the extension and spoiler mark. A button on each attachment renames it or keeps its name. |
 | Unindent | Unindent | Code blocks you send or edit lose the indentation every line shares. |
 | ReverseImageSearch | ReverseImageSearch | "Reverse Image Search" in a picture's message menu opens it in Google Lens, Yandex, TinEye, Bing, SauceNAO or IQDB. |
 | FakeMessage | FakeMessage | Fake messages, call logs and incoming-call screens drawn only on this PC: ghost/phone/incoming buttons in the message box, `/fakemessage` and `/fakecall`, and a right-click Fake Message on people. Nothing is sent to Discord. |
-| Translate | Translate | "Translate" on a message's hover bar or menu shows its text in your language, in place of the original and marked as translated, or under it (a setting). It is translated on your PC with Firefox's offline models: no message goes to a translation service. Each language is downloaded once (about 25 MB). |
+| Translate | Translate | "Translate" on a message's hover bar or menu shows its text in your language, in place of the original and marked as translated, or under it (a setting). It is translated on your PC with Firefox's offline models: no message goes to a translation service. Each language is downloaded once (about 25 MB). A setting picks MyMemory and Google Translate instead, which know more slang; the texts you translate are then sent to them. |
 | SilentMessageToggle | SilentMessageToggle | While it's on, your messages go out silently, like `@silent`. |
 | ReadAllNotificationsButton | ReadAllNotificationsButton | "Read All" under Home marks every server as read. |
 | ShowMeYourName | ShowMeYourName | Usernames beside (or instead of) nicknames in chat. |
@@ -601,6 +602,28 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | ServerListIndicators | ServerListIndicators | How many friends are online, or how many servers you're in, under Home. |
 | ShowTimeoutDuration | ShowTimeoutDuration | A clock beside the name of someone in a timeout, with how long it still lasts. |
 | VoiceChatDoubleClick | VoiceChatDoubleClick | Voice channels in the channel list are joined with a double click, so a stray click doesn't connect you. |
+| CopyUserURLs | CopyUserURLs | Copy a user profile link from their context menu. |
+| CopyEmojiMarkdown | CopyEmojiMarkdown | Copy the markup of custom emoji from the emoji picker. |
+| VoiceDownload | VoiceDownload | Open the audio file of a voice message in your browser. |
+| AlwaysExpandRoles | AlwaysExpandRoles | Show all roles in profile popouts without expanding the list. |
+| ForceOwnerCrown | ForceOwnerCrown | Show the actual server owner crown in chat, member lists and profiles, independently of StaffTag. |
+| BetterRoleDot | BetterRoleDot | Copy role colours and optionally show both dots and coloured names. |
+| PlainFolderIcon | PlainFolderIcon | Use a plain folder icon instead of miniature server icons. |
+| NoServerEmojis | NoServerEmojis | Choose which server emoji appear in autocomplete. |
+| QuickMention | QuickMention | Insert a mention of the message author into the composer. |
+| NoTypingAnimation | NoTypingAnimation | Keep typing indicator dots still without disabling typing indicators. |
+| ImageLink | ImageLink | Keep standalone image and GIF links visible above their previews. |
+| NoMosaic | NoMosaic | Show multiple image and video attachments separately instead of as a mosaic. |
+| ShowAllMessageButtons | ShowAllMessageButtons | Expand the message hover toolbar without holding Shift, keeping the More menu. |
+| ViewRaw | ViewRaw | Copy locally cached message, channel and server JSON from context menus. |
+| MessageLatency | MessageLatency | Show estimated send delays when messages have a usable timestamp nonce. |
+| CopyMessageTimestamp | (none) | Copy a message timestamp as Discord full-date markup. |
+| CopyMessageQuote | (none) | Copy message text as a Markdown blockquote without sending anything. |
+| CopyAttachmentLinks | (none) | Copy non-spoiler HTTPS attachment links from a message. |
+| AutoDNDWhilePlaying | AutoDNDWhilePlaying | Changes your status while a game is running and puts yours back afterwards. Needs Detect Running Games. |
+| OnePingPerDM | OnePingPerDM | Play only one notification sound per unread DM or group DM, with optional mention exceptions. |
+| StreamerModeOnStream | StreamerModeOnStream | Automatically enable Streamer Mode while sharing your own screen in a Discord call. |
+| DoNotTrack | (none) | One switch for no activity at all: no game detection, no local Rich Presence connections, nothing shared about what you play or listen to, and no RustCord badge. |
 
 Plugins are switched on and configured in **⚙ → Rencord Plugins**. It shows a box for each kind
 of plugin (Messages, Appearance, Servers & Channels, Friends & Profiles, Voice & Video, Media,
@@ -664,7 +687,8 @@ behind see-through panels, with a Transparency slider. A theme made for a see-th
 (Discord Mica and others that clear the page's background) gets one with Windows 11's Mica behind
 its panels; elsewhere its see-through colours lie over the base theme's. The font a theme names (`font-family` on
 `*`, `body` or `:root`, or `--font-primary` / `--font-code`) is used when it's installed on the
-PC; layout rules don't carry over.
+PC; on Linux `system-ui` is the font picked in your desktop's settings, which **Settings →
+Appearance → Use System Font** uses without a theme. Layout rules don't carry over.
 
 <details>
 <summary><b>Writing a plugin</b></summary>

@@ -147,7 +147,8 @@ impl RustCord {
         let camera = self.camera.on.as_ref()?;
         if let Some(f) = camera.preview().filter(|f| f.seq != self.camera.seq) {
             self.camera.seq = f.seq;
-            crate::golive::upload(ctx, &mut self.camera.texture, "camera-self", &f);
+            let upload = if self.voice_ui.prefs.mirror_camera { crate::golive::upload_mirrored } else { crate::golive::upload };
+            upload(ctx, &mut self.camera.texture, "camera-self", &f);
         }
         self.camera.texture.clone()
     }
@@ -225,7 +226,10 @@ impl RustCord {
         let camera = self.camera.test.as_ref()?;
         if let Some(f) = camera.preview().filter(|f| f.seq != self.camera.test_seq) {
             self.camera.test_seq = f.seq;
-            crate::golive::upload(ctx, &mut self.camera.test_texture, "camera-test", &f);
+            // The preview dialog shows what others will see, so never mirrored.
+            let mirror = self.voice_ui.prefs.mirror_camera && !self.camera.confirm;
+            let upload = if mirror { crate::golive::upload_mirrored } else { crate::golive::upload };
+            upload(ctx, &mut self.camera.test_texture, "camera-test", &f);
         }
         self.camera.test_texture.clone()
     }
@@ -393,7 +397,9 @@ impl RustCord {
         }
         if let (true, Some(channel)) = (resp.secondary_clicked(), self.viewport_channel()) {
             let at = resp.interact_pointer_pos().unwrap_or(stage.center());
-            self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::User(user, channel), egui::Rect::from_min_size(at, vec2(1.0, 1.0)));
+            use crate::ui::voice_menu::VoiceMenuKind;
+            let kind = if own { VoiceMenuKind::OwnStream } else { VoiceMenuKind::User(user, channel) };
+            self.toggle_voice_menu(kind, egui::Rect::from_min_size(at, vec2(1.0, 1.0)));
         }
         self.member_strip_button(ui, button);
         strip_rect

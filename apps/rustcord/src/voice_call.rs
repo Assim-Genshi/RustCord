@@ -137,6 +137,14 @@ pub struct VoiceSession {
     /// The call is running on the voice server.
     pub started: bool,
     pub connected: bool,
+    /// The connection is end-to-end encrypted; a Stage's may not be. Means something only
+    /// while `connected`.
+    pub encrypted: bool,
+    /// This call has been end-to-end encrypted, or connected to a channel that has to be.
+    /// Every later connection of it (another voice server, a rejoin, a Stage a moderator
+    /// moved you to) has to be encrypted too: talking without takes joining that Stage
+    /// yourself.
+    pub secured: bool,
     /// Discord closed the call's socket (moved or disconnected by a moderator): the
     /// gateway says which.
     pub dropped: bool,
@@ -180,13 +188,16 @@ pub fn ping_color(ms: Option<u32>) -> Color32 {
     }
 }
 
+/// Discord runs Stages without DAVE: nothing may claim otherwise.
+pub(crate) const STAGE_NOT_ENCRYPTED: &str = "Stage channels aren't end-to-end encrypted.";
+
 fn wait_for_voice_update(reason: &str) -> bool {
     reason.ends_with("disconnected this device from the call") || reason.ends_with("(4022)")
 }
 
 /// Disconnect reasons that come back identically on every attempt, so an automatic rejoin
 /// only costs time: the channel runs without DAVE end-to-end encryption (RustCord joins
-/// only encrypted calls), Discord refused the credentials, or the endpoint was unusable.
+/// only encrypted calls, Stages aside), Discord refused the credentials, or the endpoint was unusable.
 fn permanent_failure(reason: &str) -> bool {
     reason.contains("encryption was not negotiated")
         || reason.contains("encryption downgrade")
@@ -414,6 +425,8 @@ pub struct VoicePrefs {
     pub camera_device_name: Option<String>,
     /// Show your picture and ask before the camera is turned on.
     pub always_preview_video: bool,
+    /// Your own camera is flipped on your screen, as in a mirror (what others see isn't).
+    pub mirror_camera: bool,
     /// "Video Hardware Acceleration": streams and cameras encoded and decoded on the GPU.
     pub video_hardware_acceleration: bool,
     /// Windows' "Fix Frozen Fullscreen Games": a shared game whose exclusive fullscreen froze
@@ -505,6 +518,7 @@ impl Default for VoicePrefs {
             camera_device: None,
             camera_device_name: None,
             always_preview_video: false,
+            mirror_camera: false,
             video_hardware_acceleration: true,
             fullscreen_fix: true,
             stream_preset: crate::golive::PRESET_GAMING,
@@ -604,10 +618,11 @@ impl VoicePrefs {
         }
     }
 
-    /// A toggle keybind on the Push to Talk key (with or without modifiers):
+    /// A toggle keybind on the Push to Talk key (with or without modifiers),
+    /// or with it as one of its mouse buttons:
     /// pressing it would also hold Push to Talk, so the toggle stays off.
     pub fn toggle_is_push_to_talk(&self, which: crate::hotkey::Toggle) -> bool {
-        self.push_to_talk && self.toggle_key(which).is_some_and(|(key, _)| key == self.ptt_key)
+        self.push_to_talk && self.toggle_key(which).is_some_and(|combo| crate::hotkey::combo_uses(combo, self.ptt_key))
     }
 
     /// Automatic input sensitivity is chosen (on out of the box, as in Discord's
@@ -1045,6 +1060,8 @@ impl RustCord {
                 server: None,
                 started: true,
                 connected: true,
+                encrypted: !self.is_stage(channel),
+                secured: false,
                 dropped: false,
                 ping: Some(30),
                 speaking: HashSet::new(),
@@ -1139,7 +1156,7 @@ impl RustCord {
     /// presence ("Listening to Spotify"), like Discord's own client does for a
     /// connected Spotify account. Off with "Share your detected activities".
     pub fn spotify_tick(&mut self) {
-        if self.demo || self.conn != crate::app::ConnState::Online || self.spotify_at.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
+        if self.demo || self.conn != crate::app::ConnState::Online || self.do_not_track() || self.spotify_at.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
             return;
         }
         let Some(user) = self.store.me_id() else { return };
@@ -1171,7 +1188,45 @@ impl RustCord {
     /// account's settings have arrived (READY doesn't carry them), so a game
     /// already running at start-up isn't shown while the answer is on its way.
     pub fn sharing_activity(&self) -> bool {
-        matches!(self.api_results.get("us:settings"), Some(Ok(_))) && self.discord_setting("show_current_game", true)
+        !self.do_not_track() && matches!(self.api_results.get("us:settings"), Some(Ok(_))) && self.discord_setting("show_current_game", true)
+    }
+
+    /// Rencord's DoNotTrack is on: nothing about your activity is looked up or shared.
+    pub fn do_not_track(&self) -> bool {
+        self.rencord.enabled(rencord::plugins::do_not_track::ID).is_some()
+    }
+
+    /// Let games connect for Rich Presence, as the account logged in, or stop it.
+    pub fn serve_rpc(&self) {
+        let Some(me) = &self.store.me else { return };
+        let user = if self.do_not_track() {
+            serde_json::Value::Null
+        } else {
+            serde_json::json!({
+                "id": me.id.to_string(), "username": me.username, "discriminator": "0",
+                "global_name": me.global_name, "avatar": me.avatar, "bot": false, "flags": 0,
+                "premium_type": me.premium_type.unwrap_or(0),
+            })
+        };
+        self.backend.send(Command::RpcUser(user));
+    }
+
+    /// DoNotTrack was switched: the pipe closes and what is shown goes, or
+    /// both come back. (Game detection and the badge follow by themselves.)
+    pub fn do_not_track_tick(&mut self) {
+        let on = self.do_not_track();
+        if on == self.do_not_track_was {
+            return;
+        }
+        self.do_not_track_was = on;
+        if on {
+            self.rpc_activities.clear();
+            // (Now, whatever `sync_rpc_presence`'s limit says.)
+            self.rpc_sends.clear();
+            self.backend.send(Command::HideActivities);
+        }
+        self.serve_rpc();
+        self.sync_rpc_presence();
     }
 
     /// Put the games' Rich Presence in your presence, unless "Share your detected
@@ -1255,6 +1310,7 @@ impl RustCord {
     pub fn toggle_soundboard_mute(&mut self, user: Id) {
         if !self.voice_ui.prefs.local_soundboard_mutes.remove(&user.0) {
             self.voice_ui.prefs.local_soundboard_mutes.insert(user.0);
+            self.stop_user_soundboard(user);
         }
         self.voice_ui.changed();
     }
@@ -1341,6 +1397,8 @@ impl RustCord {
             server: None,
             started: false,
             connected: false,
+            encrypted: false,
+            secured: false,
             dropped: false,
             ping: None,
             speaking: HashSet::new(),
@@ -1579,6 +1637,11 @@ impl RustCord {
                     OwnState::In(c) => {
                         // Moved to another channel by someone: Discord's "moved" sound.
                         if v.channel != c {
+                            // A Stage's connection may lack end-to-end encryption, which
+                            // the new channel needs: it gets one of its own.
+                            if v.connected && !v.encrypted {
+                                v.connected = false;
+                            }
                             moved = v.connected_at.is_some();
                             v.channel = c;
                             v.speaking.clear();
@@ -1623,6 +1686,7 @@ impl RustCord {
 
     fn maybe_start_call(&mut self) {
         let Some(user) = self.store.me_id() else { return };
+        let stage = self.voice.as_ref().is_some_and(|v| self.is_stage(v.channel));
         let Some(v) = self.voice.as_mut() else { return };
         if v.started {
             return;
@@ -1639,9 +1703,11 @@ impl RustCord {
         v.joined_at = Instant::now();
         // A new generation: the call it replaces (voice server move) ends quietly.
         v.gen = next_gen();
+        // (Not only once it says it is encrypted: a move to a Stage may come first.)
+        v.secured |= !stage;
         let server = v.guild.unwrap_or(v.channel);
         log::info!("voice: connecting to {} (call {}, {} ms after the join)", endpoint_name(&endpoint), v.gen, v.joined_at.elapsed().as_millis());
-        self.backend.send(Command::VoiceConnect { gen: v.gen, user, session_id, token, endpoint, server, channel: v.channel });
+        self.backend.send(Command::VoiceConnect { gen: v.gen, user, session_id, token, endpoint, server, channel: v.channel, stage, encrypted_before: v.secured });
     }
 
     /// The call dropped (or never came up): rejoin automatically, waiting a little longer
@@ -1770,9 +1836,11 @@ impl RustCord {
             return;
         }
         match e {
-            voice::VoiceEvent::Connected => {
+            voice::VoiceEvent::Connected { encrypted } => {
                 log::info!("voice: connected (call {gen}) {} ms after the join", v.joined_at.elapsed().as_millis());
                 v.connected = true;
+                v.encrypted = encrypted;
+                v.secured |= encrypted;
                 let first = v.connected_at.is_none();
                 v.connected_at.get_or_insert_with(Instant::now);
                 v.up_since = Some(Instant::now());
@@ -1803,6 +1871,7 @@ impl RustCord {
                 log::info!("voice: {phase} (call {gen}, {} ms after the join)", v.joined_at.elapsed().as_millis());
                 v.phase = phase;
             }
+            voice::VoiceEvent::NoSound => self.toast(crate::i18n::tr("This call has no sound: your speakers couldn't be opened"), true),
             // Others coming and going, once you're in (the roster at join time is silent).
             // (Discord stays quiet in channels of more than 25 people.)
             voice::VoiceEvent::UserJoined(_) | voice::VoiceEvent::UserLeft(_) if v.connected => {
@@ -2048,7 +2117,7 @@ impl RustCord {
         let Some(v) = self.voice.as_ref() else { return };
         let pings: Vec<(Instant, u32)> = v.pings.iter().copied().collect();
         let server = v.server.as_ref().map(|(_, e)| endpoint_name(e)).filter(|s| !s.is_empty());
-        let (connected, last) = (v.connected, v.ping);
+        let (connected, encrypted, last) = (v.connected, v.encrypted, v.ping);
         let average = (!pings.is_empty()).then(|| pings.iter().map(|(_, ms)| u64::from(*ms)).sum::<u64>() / pings.len() as u64);
         let area = egui::Area::new(egui::Id::new("voice_stats"))
             .order(Order::Foreground)
@@ -2084,7 +2153,9 @@ impl RustCord {
                         let y = ui.cursor().top();
                         ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0_f32, t.border_subtle));
                         ui.add_space(8.0);
-                        let (glyph_color, title, sub) = if connected {
+                        let (glyph_color, title, sub) = if connected && !encrypted {
+                            (t.text_muted, crate::i18n::tr("Voice Connected"), crate::i18n::tr(STAGE_NOT_ENCRYPTED))
+                        } else if connected {
                             (VOICE_GREEN, crate::i18n::tr("Secure Connection"), crate::i18n::tr("End-to-end encrypted (DAVE): only people in the call can hear it."))
                         } else {
                             (t.text_muted, crate::i18n::tr("Securing connection…"), crate::i18n::tr("Setting up end-to-end encryption (DAVE)."))
@@ -2255,6 +2326,8 @@ mod tests {
         assert!(permanent_failure("Required DAVE version 1 encryption was not negotiated"));
         assert!(permanent_failure("Discord requested a voice encryption downgrade; call stopped"));
         assert!(permanent_failure("Discord voice authentication failed; the voice token is invalid (4004)"));
+        // (A Stage that turned encryption on: joining again negotiates it.)
+        assert!(!permanent_failure("Discord turned on end-to-end encryption for this Stage; rejoin the call"));
         assert!(!permanent_failure("Voice connection timed out"));
         assert!(!permanent_failure("Discord voice session timed out; rejoin the call (4009)"));
         assert!(!permanent_failure("Discord voice connection closed; rejoin the call"));

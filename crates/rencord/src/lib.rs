@@ -95,6 +95,7 @@ pub struct MessageAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionIcon {
     Translate,
+    Mention,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,10 +104,15 @@ pub enum ActionOutcome {
     RemoveMessage,
     /// Open this address in the browser (the client opens https ones only).
     OpenUrl(String),
-    /// Translate the message's text on this PC: from a language tag ("pt")
-    /// or the one it's in (`None`), into one or RustCord's language
-    /// (`None`). It takes the text's place, or with `below` shows under it.
-    Translate { from: Option<String>, to: Option<String>, below: bool },
+    /// Insert a user mention into a draft without sending it.
+    InsertMention(Id),
+    /// Copy text to the local clipboard, only on a user action.
+    CopyText(String),
+    /// Translate the message's text on this PC, or with `online` by MyMemory
+    /// and Google: from a language tag ("pt") or the one it's in (`None`),
+    /// into one or RustCord's language (`None`). It takes the text's place, or
+    /// with `below` shows under it.
+    Translate { from: Option<String>, to: Option<String>, below: bool, online: bool },
 }
 
 /// A Rencord plugin. Every hook has a no-op default, so a plugin only
@@ -141,6 +147,10 @@ pub trait Plugin: Send + Any {
     fn before_send(&mut self, _cx: &Cx, _msg: &mut OutgoingMessage) -> bool {
         true
     }
+
+    /// Files are about to be uploaded: choose the names they get. (A
+    /// message's own files come with [`Plugin::before_send`].)
+    fn name_uploads(&mut self, _cx: &Cx, _uploads: &mut [discord::model::Upload]) {}
 
     /// Called before an edit is submitted. Return `false` to cancel.
     fn before_edit(&mut self, _cx: &Cx, _channel: Id, _content: &mut String) -> bool {
@@ -402,6 +412,15 @@ impl Rencord {
             self.external.filter(false, &mut msg.content);
         }
         allowed
+    }
+
+    /// Files uploaded without a message of their own (a forum post's, a
+    /// command's or a bot form's) get their names.
+    pub fn name_uploads(&mut self, uploads: &mut [discord::model::Upload]) {
+        self.each(|p, cx| {
+            p.name_uploads(cx, uploads);
+            true
+        });
     }
 
     pub fn before_edit(&mut self, channel: Id, content: &mut String) -> bool {

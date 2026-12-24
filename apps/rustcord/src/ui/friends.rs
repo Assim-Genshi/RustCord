@@ -8,7 +8,7 @@ use crate::style::{bold_font, icon, icon_font, overlay, Theme};
 use discord::model::{Activity, Id, User};
 use eframe::egui::{
     self, pos2, vec2, Align2, CentralPanel, Color32, FontId, Frame, Key, Margin, Rect, Response,
-    RichText, Sense, SidePanel, Stroke, TopBottomPanel, Ui,
+    RichText, Rounding, Sense, SidePanel, Stroke, TopBottomPanel, Ui,
 };
 
 /// Discord's ChatIcon, filled: a round speech bubble, its bottom-left corner square.
@@ -168,6 +168,7 @@ enum FriendAct {
     Ignore(bool),
     Block(bool),
     CopyId,
+    CopyUrl,
 }
 
 enum FriendAction {
@@ -772,6 +773,7 @@ impl RustCord {
             FriendAct::Block(on) => self.set_blocked(user, on),
             // (Copied without a toast, as on Discord.)
             FriendAct::CopyId => ctx.copy_text(user.to_string()),
+            FriendAct::CopyUrl => ctx.copy_text(rencord::plugins::copy_user_urls::profile_url(user)),
         }
     }
 
@@ -820,6 +822,9 @@ impl RustCord {
         rows.push(red(if blocked { "Unblock" } else { "Block" }, FriendAct::Block(!blocked)));
         rows.push(Row::Sep);
         rows.push(item(Some(icon::ID), "Copy User ID", FriendAct::CopyId));
+        if self.rencord.enabled(rencord::plugins::copy_user_urls::ID).is_some() {
+            rows.push(item(Some(icon::LINK), "Copy User URL", FriendAct::CopyUrl));
+        }
         rows
     }
 
@@ -1064,7 +1069,7 @@ impl RustCord {
         let body = Rect::from_min_max(pos2(rect.left() + 1.0, header.bottom()), pos2(rect.right() - 1.0, rect.bottom() - 1.0));
         let art = Rect::from_min_size(body.min + vec2(15.0, 16.0), vec2(32.0, 32.0));
         match g.act.large_image_url().or(app_icon) {
-            Some(url) => egui::Image::new(url).rounding(4.0).paint_at(ui, art),
+            Some(url) => super::paint_cover(ui, art, &url, Rounding::same(4.0)),
             None => {
                 ui.painter().rect_filled(art, 4.0, t.bg_primary);
                 ui.painter().text(art.center(), Align2::CENTER_CENTER, icon::GAME, icon_font(16.0), t.interactive_normal);

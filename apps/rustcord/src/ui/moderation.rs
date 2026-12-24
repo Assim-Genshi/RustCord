@@ -12,7 +12,7 @@
 use super::button::Look as Btn;
 use crate::app::RustCord;
 use crate::i18n::{tr, trf};
-use crate::store::Store;
+use crate::store::{RoleRank, Store};
 use crate::style::{bold, bold_font, icon, icon_font, medium, overlay, POPOUT_SHADOW, Theme};
 use discord::model::{channel_kind, permissions, Channel, Id, User};
 use eframe::egui::{
@@ -195,6 +195,7 @@ enum Pick {
     Kick,
     Ban,
     CopyId,
+    CopyUrl,
     ModView,
     Transfer,
 }
@@ -976,7 +977,7 @@ impl RustCord {
     /// Whether the role hierarchy lets you hand out `role` (managed roles and
     /// ones not below your highest never).
     pub(crate) fn mod_can_give(&self, guild: Id, role: &discord::model::Role) -> bool {
-        role.id != guild && !role.managed && (role.position as i64) < self.store.my_top_role(guild) && self.store.has_perm(guild, permissions::MANAGE_ROLES)
+        role.id != guild && !role.managed && RoleRank::of(role) < self.store.my_top_role(guild) && self.store.has_perm(guild, permissions::MANAGE_ROLES)
     }
 
     /// Change someone's member object in the Members page's search results.
@@ -1014,8 +1015,7 @@ impl RustCord {
             return true;
         }
         let theirs = self.store.members.get(&(guild, user)).map(|m| m.roles.as_slice()).unwrap_or(&[]);
-        let top = gs.guild.roles.iter().filter(|r| theirs.contains(&r.id)).map(|r| r.position as i64).max().unwrap_or(0);
-        self.store.my_top_role(guild) > top
+        self.store.my_top_role(guild) > RoleRank::highest(&gs.guild.roles, theirs)
     }
 
     /// Administrators can't be timed out (Discord refuses).
@@ -1082,7 +1082,7 @@ impl RustCord {
             let top = self.store.my_top_role(g);
             let mut v: Vec<_> = gs.guild.roles.iter().filter(|r| r.id != g).collect();
             v.sort_by_key(|r| (std::cmp::Reverse(r.position), r.id));
-            v.into_iter().map(|r| (r.id, r.name.clone(), r.color, mine.contains(&r.id), !r.managed && (r.position as i64) < top)).collect()
+            v.into_iter().map(|r| (r.id, r.name.clone(), r.color, mine.contains(&r.id), !r.managed && RoleRank::of(r) < top)).collect()
         } else {
             Vec::new()
         };
@@ -1194,6 +1194,9 @@ impl RustCord {
                 }
                 rows.group();
                 rows.item(ui, Some(icon::ID), "Copy User ID", false, Pick::CopyId);
+                if self.rencord.enabled(rencord::plugins::copy_user_urls::ID).is_some() {
+                    rows.item(ui, Some(icon::LINK), "Copy User URL", false, Pick::CopyUrl);
+                }
             });
         });
         ctx.move_to_top(area.response.layer_id);
@@ -1368,6 +1371,7 @@ impl RustCord {
             Pick::Kick => self.moderation.dialog = Some(Dialog::Kick { guild: g, user, reason: String::new() }),
             Pick::Ban => self.moderation.dialog = Some(Dialog::Ban { guild: g, user, reason: None, other: String::new(), history: 3600, history_open: false, error: false }),
             Pick::CopyId => self.ctx.copy_text(uid.to_string()),
+            Pick::CopyUrl => self.ctx.copy_text(rencord::plugins::copy_user_urls::profile_url(uid)),
             Pick::ModView => self.open_mod_view(g, user),
             Pick::Transfer => self.moderation.dialog = Some(Dialog::Transfer { guild: g, user, ack: false }),
         }

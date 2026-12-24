@@ -259,6 +259,22 @@ pub fn installed_exe() -> Option<&'static Path> {
     EXE.get_or_init(|| Install::find(false).map(|i| i.exe())).as_deref()
 }
 
+/// The installed program, when this copy is it: `install.sh`'s, or a package
+/// manager's. Only such a copy may put itself among what starts when you log
+/// in (autostart.rs). Looked up once.
+#[cfg(target_os = "linux")]
+pub fn installed_exe() -> Option<&'static Path> {
+    static EXE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    EXE.get_or_init(|| {
+        let packaged = || {
+            let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+            ["/usr", "/opt"].iter().any(|dir| exe.starts_with(dir)).then_some(exe)
+        };
+        Install::find(false).map(|i| i.exe()).or_else(packaged)
+    })
+    .as_deref()
+}
+
 /// Where this copy is installed, and so how a new version replaces it.
 #[derive(Clone, Debug, PartialEq)]
 enum Install {

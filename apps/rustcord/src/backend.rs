@@ -50,6 +50,8 @@ pub enum Command {
     /// Manage Accounts while not the active one).
     EndSession { token: String, done: Option<std::sync::mpsc::Sender<()>> },
     FetchMessages { channel: Id, page: crate::store::Page },
+    /// Read a channel's saved history from disk for the UI (off its thread).
+    LoadCachedMessages { account: Id, channel: Id },
     /// Messages around one (paced like history), answered as `Event::Api`.
     FetchAround { tag: String, channel: Id, around: Id, limit: u8 },
     Send(OutgoingMessage),
@@ -171,7 +173,7 @@ pub enum Command {
     VoiceMoved(Id),
     /// Both halves of the voice credentials arrived: start the call.
     /// `gen` tags the call's events, so a replaced call's late events are ignored.
-    VoiceConnect { gen: u64, user: Id, session_id: String, token: String, endpoint: String, server: Id, channel: Id },
+    VoiceConnect { gen: u64, user: Id, session_id: String, token: String, endpoint: String, server: Id, channel: Id, stage: bool, encrypted_before: bool },
     /// End the call (the op 4 to leave is sent separately).
     VoiceDisconnect,
     /// Mute / deafen changed: applied to the running call and sent as one voice state.
@@ -180,11 +182,13 @@ pub enum Command {
     /// mic, whatever your own mute says. Not a voice state: Discord sets it.
     VoiceSuppress(bool),
     /// A soundboard sound for your outgoing voice (the MicSoundboard plugin):
-    /// mono 48 kHz samples, volume applied.
-    VoiceMicSound(std::sync::Arc<[f32]>),
+    /// mono 48 kHz samples, volume applied, for the call `gen` in `channel` only.
+    VoiceMicSound { gen: u64, channel: Id, sound: std::sync::Arc<[f32]> },
     /// Look at what your Spotify is playing and put it in (or take it out of) your
     /// presence (when the Spotify connection's "Display Spotify as your status" is on).
     SpotifyPoll { user: Id, fresh: bool },
+    /// Take every activity out of your presence, the ones being looked up too.
+    HideActivities,
     /// "Listening to SoundCloud" (`crate::soundcloud`): `share` is whether
     /// to (online, sharing activity, the switch on). Sent when that changes
     /// and after each new session; the system says when the song changes.
@@ -193,7 +197,8 @@ pub enum Command {
     Camera(Option<String>),
     /// Send a raw gateway payload (e.g. op 31, the soundboard sounds request).
     GatewaySend(serde_json::Value),
-    /// Who READY tells Rich Presence programs they talk to.
+    /// Who READY tells Rich Presence programs they talk to. They can connect
+    /// from then on; `Null` closes the pipe again.
     RpcUser(serde_json::Value),
     /// The games' Rich Presence activities now (application ID, RPC activity):
     /// resolved (name, images) and put in your presence. Empty clears them.
@@ -295,6 +300,8 @@ pub enum Event {
     /// with the gateway's `AuthFailed` (see `Http::login_refused`).
     LoginRefused,
     Messages { channel: Id, page: crate::store::Page, result: Result<Vec<Message>, String> },
+    /// A channel's saved history read from disk (`None` if there is none).
+    CachedMessages { channel: Id, list: Option<Vec<Message>> },
     SendFailed { channel: Id, nonce: String, error: String },
     /// Discord wants a captcha solved before it takes this friend request.
     FriendCaptcha { user: Id, challenge: crate::captcha_view::Challenge, stranger: bool },
@@ -909,6 +916,31 @@ impl VoiceToggles {
     }
 }
 
+/// When the member searches of "@" lists and pickers go to the gateway,
+/// which ends a session that sends more than 120 messages a minute.
+#[derive(Default)]
+struct MemberSearch {
+    /// When the last one went, or the waiting one will.
+    slot: Option<tokio::time::Instant>,
+    waiting: Option<tokio::task::AbortHandle>,
+}
+
+impl MemberSearch {
+    /// (Leaves room for everything else that goes there.)
+    const GAP: std::time::Duration = std::time::Duration::from_millis(750);
+
+    /// When a search asked for at `now` goes (it takes the waiting one's place).
+    fn at(&mut self, now: tokio::time::Instant) -> tokio::time::Instant {
+        let at = match self.slot {
+            Some(slot) if slot > now => slot,
+            Some(slot) => now.max(slot + Self::GAP),
+            None => now,
+        };
+        self.slot = Some(at);
+        at
+    }
+}
+
 async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     load_client_identity();
     #[cfg(windows)]
@@ -925,9 +957,12 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     let mut em = base.clone();
     let mut http = Http::new(None);
     let mut gateway: Option<UnboundedSender<GatewayCommand>> = None;
+    let mut member_search = MemberSearch::default();
     let mut registry: Option<JoinHandle<()>> = None;
     // The voice call, and where you are (to resend op 4 on mute / deafen).
     let mut call: Option<voice::VoiceHandle> = None;
+    // Which call that is, as the app counts them.
+    let mut call_gen = 0;
     let mut voice_where: Option<(Option<Id>, Id, bool, bool)> = None;
     let mut suppressed = false;
     // Your camera is on in the call (voice states say so: `self_video`).
@@ -979,6 +1014,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     // put its token or its track into the next one's.
     let spotify_login = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let rpc_gen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    // Your status is saved one change at a time, and only the newest of those
+    // waiting: (how many were asked for, whose turn it is).
+    let mut status_saves: std::sync::Arc<(std::sync::atomic::AtomicU64, tokio::sync::Mutex<()>)> = Default::default();
     /// How many games' names are looked up (see `Command::RpcActivities`).
     const MAX_RPC_APPS: usize = 32;
     let rpc_names: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>> = Default::default();
@@ -988,10 +1026,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     // Picture URLs Discord didn't take as external assets: not asked for again
     // (a game repeating them would otherwise repeat the request each update).
     let rpc_assets_failed: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>> = Default::default();
-    {
-        let (user, em) = (rpc_user.clone(), em.clone());
-        tokio::spawn(crate::rpc::serve(user, move |e| em.emit(Event::Rpc(e))));
-    }
+    let mut rpc_server: Option<tokio::task::JoinHandle<()>> = None;
 
     // Friend-list changes, one at a time and paced (see `relationship_queue`).
     let rel_queue = {
@@ -1038,6 +1073,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 em = base.for_session(session);
                 http = Http::new(Some(token.clone()));
                 new_ack_session(&mut ack_queue, &mut ack_token);
+                status_saves = Default::default();
                 // The last account's Spotify token and track aren't this one's,
                 // nor are the games' activities still being looked up for it.
                 spotify_login.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1118,9 +1154,14 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 if let Ok(mut p) = presence.lock() {
                     p.set_settings(crate::presence::Settings { status: status.clone(), custom: custom.clone(), emoji, afk_timeout: None });
                 }
-                let (http, em) = (http.clone(), em.clone());
+                let (http, em, saves) = (http.clone(), em.clone(), status_saves.clone());
+                let mine = saves.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                 tokio::spawn(async move {
-                    let error = http.save_status(&status, custom.as_ref()).await.err().map(|e| format!("{e:#}"));
+                    let _turn = saves.1.lock().await;
+                    let error = match saves.0.load(std::sync::atomic::Ordering::SeqCst) == mine {
+                        true => http.save_status(&status, custom.as_ref()).await.err().map(|e| format!("{e:#}")),
+                        false => None,
+                    };
                     em.emit(Event::StatusSaved { error });
                 });
             }
@@ -1381,8 +1422,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     }
                 }
             }
-            Command::VoiceConnect { gen, user, session_id, token, endpoint, server, channel } => {
-                let cfg = voice::VoiceConfig { user_id: user.0, session_id, token, endpoint, server_id: server.0, channel_id: channel.0 };
+            Command::VoiceConnect { gen, user, session_id, token, endpoint, server, channel, stage, encrypted_before } => {
+                let cfg = voice::VoiceConfig { user_id: user.0, session_id, token, endpoint, server_id: server.0, channel_id: channel.0, stage, encrypted_before };
                 let em2 = em.clone();
                 let on_event = move |e| em2.emit(Event::Voice(gen, e));
                 let rt = tokio::runtime::Handle::current();
@@ -1417,8 +1458,18 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 feeds.set_wake(em.waker());
                 em.emit(Event::CameraFeeds(feeds));
                 call = Some(handle);
+                call_gen = gen;
             }
             Command::RpcUser(user) => {
+                if user.is_null() {
+                    if let Some(server) = rpc_server.take() {
+                        server.abort();
+                    }
+                } else if rpc_server.is_none() {
+                    // (It outlives the session it's started in.)
+                    let (user, em) = (rpc_user.clone(), base.clone());
+                    rpc_server = Some(tokio::spawn(crate::rpc::serve(user, move |e| em.emit(Event::Rpc(e)))));
+                }
                 if let Ok(mut u) = rpc_user.lock() {
                     *u = user;
                 }
@@ -1542,6 +1593,19 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             }
             Command::SoundCloud { share } => {
                 let _ = soundcloud.send(crate::soundcloud::Msg::Share { on: share, http: http.clone() });
+            }
+            Command::HideActivities => {
+                spotify_login.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                rpc_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if let Ok(mut s) = spotify_now.lock() {
+                    *s = None;
+                }
+                // (Before the lock: a track found at this moment is then
+                // dropped, see `soundcloud::run`.)
+                let _ = soundcloud.send(crate::soundcloud::Msg::Share { on: false, http: http.clone() });
+                if let Ok(mut p) = presence.lock() {
+                    p.hide_activities();
+                }
             }
             Command::SpotifyPoll { user, fresh } => {
                 use std::sync::atomic::Ordering::SeqCst;
@@ -1696,9 +1760,10 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     c.set_self_mute(voice_where.is_some_and(|w| w.2) || on);
                 }
             }
-            Command::VoiceMicSound(sound) => {
-                if !call.as_ref().is_some_and(|c| c.play_mic_sound(sound)) {
-                    log::info!("voice: a soundboard sound for the mic was dropped (no call audio, or too many waiting)");
+            Command::VoiceMicSound { gen, channel, sound } => {
+                let there = gen == call_gen && voice_where.is_some_and(|w| w.1 == channel);
+                if !there || !call.as_ref().is_some_and(|c| c.play_mic_sound(sound)) {
+                    log::info!("voice: a soundboard sound for the mic was dropped (another call, no call audio, or too many waiting)");
                 }
             }
             Command::VoiceSelfState { mute, deaf } => {
@@ -1944,12 +2009,29 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     None => em.emit(Event::Stream(gen, voice::StreamEvent::Disconnected { reason: Some("you're not connected to voice".into()) })),
                 }
             }
+            // One search per letter typed soon adds up to more than the gateway
+            // takes: those that follow quickly wait, and only the last goes.
             Command::SearchMembers { guild, query } => {
                 if let Some(g) = &gateway {
-                    let _ = g.send(GatewayCommand::Send(serde_json::json!({
+                    let search = GatewayCommand::Send(serde_json::json!({
                         "op": 8,
                         "d": { "guild_id": guild.to_string(), "query": query, "limit": 25, "presences": false }
-                    })));
+                    }));
+                    if let Some(waiting) = member_search.waiting.take() {
+                        waiting.abort();
+                    }
+                    let now = tokio::time::Instant::now();
+                    let at = member_search.at(now);
+                    if at == now {
+                        let _ = g.send(search);
+                    } else {
+                        let g = g.clone();
+                        let wait = tokio::spawn(async move {
+                            tokio::time::sleep_until(at).await;
+                            let _ = g.send(search);
+                        });
+                        member_search.waiting = Some(wait.abort_handle());
+                    }
                 }
             }
             Command::RequestMembers { guild, users } => {
@@ -2062,6 +2144,13 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                         Page::Around(m) => http.messages_around(channel, m, JUMP_PAGE as u8).await.and_then(|v| Ok(serde_json::from_value(v)?)),
                     };
                     em.emit(Event::Messages { channel, page, result: result.map_err(|e| format!("{e:#}")) });
+                });
+            }
+            Command::LoadCachedMessages { account, channel } => {
+                let em = em.clone();
+                tokio::spawn(async move {
+                    let list = tokio::task::spawn_blocking(move || crate::cache::load_messages(account, channel)).await.ok().flatten();
+                    em.emit(Event::CachedMessages { channel, list });
                 });
             }
             Command::Send(msg) if !msg.uploads.is_empty() => {
@@ -2524,6 +2613,20 @@ mod tests {
         let at = toggles.deadline().unwrap();
         assert!(toggles.send_now(at));
         assert_eq!(toggles.deadline(), None);
+    }
+
+    #[test]
+    fn member_searches_never_outrun_the_gateway() {
+        let mut search = super::MemberSearch::default();
+        let gap = super::MemberSearch::GAP;
+        let start = tokio::time::Instant::now();
+        assert_eq!(search.at(start), start, "the first goes at once");
+        // Letters typed meanwhile share one place, which doesn't move away.
+        for ms in [50, 150, 400] {
+            assert_eq!(search.at(start + std::time::Duration::from_millis(ms)), start + gap);
+        }
+        assert_eq!(search.at(start + gap + std::time::Duration::from_millis(10)), start + gap * 2);
+        assert_eq!(search.at(start + gap * 9), start + gap * 9);
     }
 
     /// The start of what GitHub Pages answers for a mistyped link.
