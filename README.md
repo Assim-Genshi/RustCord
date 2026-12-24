@@ -592,6 +592,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | StaffTag | (none) | A crown beside the names of a server's owner, administrators and moderators, and of a thread's or group's owner, in their role's colour; which, in the tooltip. |
 | ServerDetails | (none) | A server's owner, age, when you joined, its channels, roles, boosts and language in its server-list tooltip. Only what Discord already sent is used. |
 | ViewProfilePicture | (none) | Buttons in a profile's banner open the avatar and the banner at full size. |
+| USRBG | USRBG | Custom profile banners from the USRBG database for anyone, without Nitro, on profiles and in voice calls (off by default; asks usrgb.is-hardly.online for its public banner list while enabled). |
 | CharacterCounter | CharacterCounter | Your message's length and Discord's limit (2,000, or 4,000 with Nitro) above the message box, coloured as you get close. |
 | CopyFileContents | CopyFileContents | A button on text file previews copies the file's contents (the first 50 KB of a bigger one). |
 | FriendsSince | FriendsSince | When you became friends, in a friend's small profile and beside their DM too. |
@@ -794,6 +795,10 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
   model), which RustCord checks against the SHA-256 built into it.
   The server sees your IP address and which language; messages are translated on your PC and
   never sent.
+- USRBG (usrbg.is-hardly.online), **only while** the USRBG plugin is on: RustCord downloads
+  the public list of USRBG user banners when the plugin starts (and again if it is switched off
+  and on), then loads the banners it shows from the same host. The requests carry no Discord
+  token or account data, but the host sees your IP address and which banners are drawn.
 
 </details>
 
