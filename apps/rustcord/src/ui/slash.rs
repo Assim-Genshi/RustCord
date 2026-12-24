@@ -529,10 +529,11 @@ impl RustCord {
 
     /// A text option as it's sent, its names made mentions as in a message (a
     /// mention can be longer than the name, or shorter). None for one that
-    /// goes as typed: a built-in's message gets its mentions as it's sent, but
-    /// /msg's is sent where this channel's names mean nothing.
+    /// goes as typed: a built-in's, unless it's (part of) a message that's
+    /// sent at once.
     fn option_sent(&self, d: &CommandDraft, def: &Value, opt: &CommandOption) -> Option<CommandOption> {
-        let as_typed = d.cmd["builtin"].as_bool() == Some(true) && d.cmd["name"] != "msg";
+        let sends = matches!(d.cmd["name"].as_str(), Some("msg" | "shrug" | "tableflip" | "unflip" | "me" | "spoiler"));
+        let as_typed = d.cmd["builtin"].as_bool() == Some(true) && !sends;
         (!as_typed && opt.pick.is_none() && is_free_text(def))
             .then(|| CommandOption { name: opt.name.clone(), text: self.resolve_picked(&opt.text, &opt.named, d.channel), ..Default::default() })
     }

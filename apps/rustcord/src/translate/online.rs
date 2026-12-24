@@ -116,13 +116,13 @@ fn run(held: &mut Held, permit: &Permit, until: Instant, text: &str, from: Optio
     let quota = held.mymemory_again.is_none_or(|at| Instant::now() >= at);
     // (MyMemory has to be told the language.)
     if let Some(from) = from.filter(|_| quota && text.len() <= MYMEMORY_LONGEST) {
-        match mymemory(held, time_left(permit, until)?, text, from, to) {
+        match mymemory(held, permit, until, text, from, to) {
             Ok(translated) => return Ok((translated, from)),
             Err(Refused::Quota) => held.mymemory_again = Some(Instant::now() + QUOTA_PAUSE),
             Err(Refused::Other(e)) => log::info!("translate: MyMemory couldn't ({e}), asking Google"),
         }
     }
-    google(held, time_left(permit, until)?, text, from, to)
+    google(held, permit, until, text, from, to)
 }
 
 /// The services' own client. It follows no redirect and names no page it
@@ -158,9 +158,10 @@ enum Refused {
 }
 
 /// MyMemory's API: no key, and a free quota a day.
-fn mymemory(held: &mut Held, time: Duration, text: &str, from: &str, to: &str) -> Result<String, Refused> {
+fn mymemory(held: &mut Held, permit: &Permit, until: Instant, text: &str, from: &str, to: &str) -> Result<String, Refused> {
     let pair = format!("{}|{}", web_tag(from), web_tag(to));
     let (runtime, client) = web(held).map_err(Refused::Other)?;
+    let time = time_left(permit, until).map_err(Refused::Other)?;
     let answer = runtime.block_on(async {
         let answer = client.get("https://api.mymemory.translated.net/get").query(&[("q", text), ("langpair", &pair)]).timeout(time).send().await.map_err(plain)?;
         let status = answer.status();
@@ -201,8 +202,9 @@ fn failed(e: &dyn std::fmt::Display) -> String {
 
 /// Google Translate, by the address its web page's widgets use (Vencord's
 /// Translate does too): no key.
-fn google(held: &mut Held, time: Duration, text: &str, from: Option<&str>, to: &str) -> Result<(String, &'static str), String> {
+fn google(held: &mut Held, permit: &Permit, until: Instant, text: &str, from: Option<&str>, to: &str) -> Result<(String, &'static str), String> {
     let (runtime, client) = web(held)?;
+    let time = time_left(permit, until)?;
     let answer = runtime.block_on(async {
         // (As a form: Google soon refuses the same in an address, with 429.)
         let form = [("client", "gtx"), ("sl", from.map_or("auto", web_tag)), ("tl", web_tag(to)), ("dt", "t"), ("q", text)];

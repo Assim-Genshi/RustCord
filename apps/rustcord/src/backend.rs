@@ -1014,6 +1014,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     // put its token or its track into the next one's.
     let spotify_login = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let rpc_gen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    // Your status is saved one change at a time, and only the newest of those
+    // waiting: (how many were asked for, whose turn it is).
+    let mut status_saves: std::sync::Arc<(std::sync::atomic::AtomicU64, tokio::sync::Mutex<()>)> = Default::default();
     /// How many games' names are looked up (see `Command::RpcActivities`).
     const MAX_RPC_APPS: usize = 32;
     let rpc_names: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>> = Default::default();
@@ -1070,6 +1073,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 em = base.for_session(session);
                 http = Http::new(Some(token.clone()));
                 new_ack_session(&mut ack_queue, &mut ack_token);
+                status_saves = Default::default();
                 // The last account's Spotify token and track aren't this one's,
                 // nor are the games' activities still being looked up for it.
                 spotify_login.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1150,9 +1154,14 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 if let Ok(mut p) = presence.lock() {
                     p.set_settings(crate::presence::Settings { status: status.clone(), custom: custom.clone(), emoji, afk_timeout: None });
                 }
-                let (http, em) = (http.clone(), em.clone());
+                let (http, em, saves) = (http.clone(), em.clone(), status_saves.clone());
+                let mine = saves.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                 tokio::spawn(async move {
-                    let error = http.save_status(&status, custom.as_ref()).await.err().map(|e| format!("{e:#}"));
+                    let _turn = saves.1.lock().await;
+                    let error = match saves.0.load(std::sync::atomic::Ordering::SeqCst) == mine {
+                        true => http.save_status(&status, custom.as_ref()).await.err().map(|e| format!("{e:#}")),
+                        false => None,
+                    };
                     em.emit(Event::StatusSaved { error });
                 });
             }
@@ -1591,6 +1600,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 if let Ok(mut s) = spotify_now.lock() {
                     *s = None;
                 }
+                // (Before the lock: a track found at this moment is then
+                // dropped, see `soundcloud::run`.)
+                let _ = soundcloud.send(crate::soundcloud::Msg::Share { on: false, http: http.clone() });
                 if let Ok(mut p) = presence.lock() {
                     p.hide_activities();
                 }

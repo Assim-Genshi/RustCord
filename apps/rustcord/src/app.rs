@@ -1955,6 +1955,7 @@ impl RustCord {
         self.auto_status_tried = None;
         // (A status change's answer goes with the session that asked.)
         self.status_undo = None;
+        self.translator.online_for(None);
         self.store = Store::default();
         self.chat_cache.take();
         self.registry.clear();
@@ -6373,6 +6374,8 @@ impl eframe::App for RustCord {
         self.fake_nitro_ui(ctx);
         self.incoming_call_ui(ctx);
         self.toasts_ui(ctx);
+        // (Again: what was just switched off sends nothing more.)
+        self.translate_online_tick();
         // Discord's locale arrived (READY) or was changed: its CJK fonts first.
         crate::style::fonts_follow_language(ctx);
         // Everything is drawn: shrink what's held down, ease in what just
