@@ -7324,6 +7324,7 @@ impl RustCord {
             || self.thread_dialog_open()
             || self.compose.too_long.is_some()
             || self.christmas
+            || self.whats_new
             || super::translate_send::modal_open(ui.ctx());
         if nothing_focused && !overlay && self.editing.is_none() && self.context_menu.is_none() && self.msg_focus.msg.is_none() {
             ui.memory_mut(|m| m.request_focus(id));

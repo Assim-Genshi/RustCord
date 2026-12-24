@@ -34,6 +34,10 @@ redirects; with no answer at all, from `build.json`. The build bakes in the numb
 shows before its script has fetched fresh ones, and what it shows while the Functions are
 off, so each release redeploys the site (see Deploy).
 
+`latest.json` holds the two version numbers and nothing else. A running RustCord that looks for
+updates reads it every 5 minutes, so keep it a static file (those don't count towards the
+Functions' daily limit) and keep its two keys, `stable` and `beta`.
+
 The home page's changelog shows the newest four releases (a beta drops out once its full
 release is out): a sentence from each one's notes and the headings of its lists of changes.
 The build reads them from the same feed and keeps them in `dist/build.json` for `--offline`.

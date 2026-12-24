@@ -700,6 +700,8 @@ pub struct RustCord {
     pub badge_window: Option<crate::ui::badges::BadgeWindow>,
     /// The Christmas greeting is up.
     pub christmas: bool,
+    /// The "What's New" window is up (`ui::whats_new`).
+    pub whats_new: bool,
     /// Your Nitro client theme's colours (from the account settings).
     pub client_theme: crate::features::AccountTheme,
     /// Settings → Account: a username / email / password change in progress.
@@ -754,6 +756,8 @@ pub struct RustCord {
     pub update_confirm: bool,
     /// The version "Check for Updates" found that you said no to.
     pub update_declined: Option<String>,
+    /// The version "Update Now" is fetching: RustCord restarts into it.
+    pub updating: Option<String>,
     /// Windows 11 corner rounding asked for (once the window exists).
     corners_rounded: bool,
     /// The see-through window last asked for (wanted, dark tint, stays
@@ -935,6 +939,7 @@ impl RustCord {
         let frame_check = (check_frame || crate::diagnostics::dev_var_os("RUSTCORD_DEV_FRAME_SHIFT").is_some()).then(crate::window_frame::Check::soon);
 
         let invites = crate::invites::Invites::new(prefs.invite_lookup_failures.clone(), crate::ui::invite_card::wall_ms());
+        let updater = crate::updater::Updater::start(&cc.egui_ctx, prefs.announce_updates);
         let mut app = Self {
             ctx: cc.egui_ctx.clone(),
             backend,
@@ -1201,6 +1206,7 @@ impl RustCord {
             badges_wanted: Default::default(),
             badge_window: None,
             christmas: false,
+            whats_new: false,
             client_theme: Default::default(),
             account_proto: Default::default(),
             account_edit: Default::default(),
@@ -1227,9 +1233,10 @@ impl RustCord {
             overlay: Default::default(),
             decompress: Default::default(),
             server_settings_shown: false,
-            updater: crate::updater::Updater::start(&cc.egui_ctx),
+            updater,
             update_confirm: false,
             update_declined: None,
+            updating: None,
             corners_rounded: false,
             backdrop_asked: None,
             backdrop_checked: None,
@@ -1808,6 +1815,7 @@ impl RustCord {
         self.group_admin = None;
         self.badge_window = None;
         self.christmas = false;
+        self.whats_new = false;
         self.badges_view = None;
         self.search = None;
         self.share_picker = None;
@@ -3699,6 +3707,25 @@ impl RustCord {
             }
             "christmas" => {
                 self.christmas = true;
+                return;
+            }
+            "whats-new" => {
+                self.whats_new = true;
+                return;
+            }
+            // The bar for a version that is ready, out (this copy can install
+            // it), out on the release page, or on its way. Nothing is fetched.
+            "update-ready" | "update-out" | "update-download" | "update-progress" => {
+                use crate::updater::{Status, Updater};
+                let version = String::from("9.9.9");
+                self.prefs.update_dismissed.clear();
+                self.updating = (dev == "update-progress").then(|| version.clone());
+                self.updater = Some(Updater::pretend(match dev.as_str() {
+                    "update-ready" => Status::Ready(version),
+                    "update-out" => Status::Found { version, asked: false },
+                    "update-download" => Status::Available(version),
+                    _ => Status::Downloading { version, done: 9_400_000, total: 26_000_000 },
+                }));
                 return;
             }
             "plus-menu" | "plus-schedule" | "poll-dialog" | "schedule-dialog" | "schedule-bar" | "stickers" | "apps" | "new-thread" => {

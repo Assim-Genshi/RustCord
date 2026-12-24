@@ -361,6 +361,10 @@ async function main() {
   writeFileSync(join(DIST, ".well-known", "security.txt"), securityTxt());
   writeFileSync(join(DIST, "sitemap.xml"), sitemap());
   writeFileSync(join(DIST, "build.json"), `${JSON.stringify(data, null, 2)}\n`);
+  // Every running RustCord reads this one every few minutes (apps/rustcord/src/updater.rs),
+  // so it is a static file, not a Function, and holds nothing but the version numbers.
+  const newest = { stable: data.releases.stable.version, beta: data.releases.beta.version };
+  writeFileSync(join(DIST, "latest.json"), `${JSON.stringify(newest)}\n`);
   mkdirSync(join(DIST, "download"), { recursive: true });
   for (const os of ["windows", "macos", "linux", "windows-arm64", "linux-arm64"]) {
     // The ARM64 files came with a beta: until a full release has them, the newest beta's.

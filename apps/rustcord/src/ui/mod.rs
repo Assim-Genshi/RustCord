@@ -120,6 +120,7 @@ pub mod discover;
 pub mod voice_notice;
 pub mod streamer_notice;
 pub mod updates;
+pub mod whats_new;
 pub mod typed_shortcuts;
 pub mod toast;
 mod translate_send;
@@ -258,7 +259,7 @@ impl RustCord {
                     }
                 }
                 // Discord's update button, green, left of them: clickable once
-                // the update is installed, greyed while it downloads.
+                // an update is installed or out, greyed while it downloads.
                 let mut update = false;
                 if let Some(ready) = self.updater.as_ref().and_then(|u| u.title_bar_button()) {
                     let r = Rect::from_center_size(pos2(x - 14.0, bar.center().y), vec2(28.0, 24.0));
@@ -269,22 +270,15 @@ impl RustCord {
                     }
                     let green = updates::GREEN;
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::DOWNLOAD, icon_font(15.0), if ready { green } else { green.gamma_multiply(0.5) });
-                    // A copy that doesn't update itself: a new version is out,
-                    // on its release page.
-                    let out = self.updater.as_ref().filter(|u| !u.installs()).and_then(|u| if let crate::updater::Status::Available(v) = u.status() { Some(v) } else { None });
-                    let tip = match &out {
-                        Some(version) => crate::i18n::trf("RustCord {version} is out", &[("version", version)]),
-                        None => crate::i18n::tr(if ready { updates::READY } else { updates::DOWNLOADING }).to_string(),
+                    use crate::updater::Status;
+                    let tip = match self.updater.as_ref().map(|u| u.status()) {
+                        Some(Status::Available(version) | Status::Found { version, .. }) => crate::i18n::trf("RustCord {version} is out", &[("version", &version)]),
+                        _ => crate::i18n::tr(if ready { updates::READY } else { updates::DOWNLOADING }).to_string(),
                     };
-                    let clicked = ready && b.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
-                    if let Some(version) = out.as_deref().filter(|_| clicked) {
-                        ctx.open_url(egui::OpenUrl::new_tab(crate::updater::release_page(version)));
-                    } else {
-                        update = clicked;
-                    }
+                    update = ready && b.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                 }
                 if update {
-                    self.install_update(ctx);
+                    self.update_now(ctx);
                 }
                 // Back / forward, far left (on macOS after the traffic lights,
                 // which full screen hides).
@@ -484,6 +478,7 @@ impl RustCord {
         self.view_as_notice_ui(ctx);
         let viewing_as = self.store.view_as.is_some_and(|(g, _)| self.current_guild == Some(g));
         let notice = self.streamer_notice_ui(ctx, notice || viewing_as) || notice;
+        let notice = (!notice && self.store.view_as.is_none() && self.update_notice_ui(ctx)) || notice;
         // One notice at a time: the badge's waits for the others.
         let notice = if !notice && self.store.view_as.is_none() && self.badge_notice_shown() {
             self.badge_notice_ui(ctx);
@@ -739,6 +734,7 @@ impl RustCord {
         self.add_server_ui(ctx);
         self.badges_ui(ctx);
         self.christmas_ui(ctx);
+        self.whats_new_ui(ctx);
         self.fetch_wanted_badges();
         self.fetch_wanted_registry();
         self.media_viewer_ui(ctx);
