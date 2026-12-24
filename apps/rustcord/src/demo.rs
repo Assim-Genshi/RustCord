@@ -1716,6 +1716,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             Command::FetchShop => em.emit(Event::Shop(Err("The Shop comes from Discord, so it needs a real account (this is the demo).".into()))),
             // (No call audio in the demo: the sound stops here, decoded.)
             Command::VoiceMicSound { sound, .. } => log::info!("demo: a soundboard sound for the mic arrived ({} samples, {} ms)", sound.len(), sound.len() / 48),
+            Command::VoiceMicApp { app, .. } => log::info!("demo: live application audio for the mic asked for {app:?}"),
             // Servers' soundboard sounds (op 31), asked for when the soundboard opens.
             Command::GatewaySend(v) if v["op"] == 31 => {
                 for guild in v["d"]["guild_ids"].as_array().into_iter().flatten().filter_map(|g| g.as_str()?.parse::<u64>().ok()) {

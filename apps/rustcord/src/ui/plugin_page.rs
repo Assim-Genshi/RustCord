@@ -6,12 +6,13 @@
 use super::button::{Button, Size};
 use super::plugin_search::{self, Filter, Hit, Place, Section};
 use super::settings::{heading, note, open_folder, setting_widget};
+use super::soundboard::MicApps;
 use super::toggle_switch;
 use crate::app::RustCord;
 use crate::i18n::{tr, trf};
 use crate::style::{bold_font, icon, icon_font, overlay, Theme};
 use eframe::egui::{self, pos2, text::LayoutJob, vec2, Align, Align2, Color32, CursorIcon, FontId, Galley, Key, Layout, Painter, Rect, RichText, Sense, Stroke, Ui, UiBuilder};
-use rencord::{Category, Entry, SettingValue};
+use rencord::{Category, Entry, SettingDef, SettingValue};
 use std::sync::Arc;
 
 /// The space between boxes, and between tiles.
@@ -126,7 +127,7 @@ impl RustCord {
         if let Some(id) = self.plugin_search.window {
             match entries.iter().position(|e| e.meta.id == id) {
                 Some(i) => {
-                    if plugin_window(ui.ctx(), t, i, &entries[i], &words, &mut asked) {
+                    if plugin_window(ui.ctx(), t, i, &entries[i], &words, &mut self.soundboard.mic_apps, &mut asked) {
                         self.plugin_search.window = None;
                     }
                 }
@@ -344,7 +345,7 @@ fn chip(ui: &Ui, p: &Painter, x: f32, mid: f32, text: &str, fill: Color32, color
 
 /// A plugin's window: what it does, who made it, its switch and its
 /// settings. Returns true when it's closed.
-fn plugin_window(ctx: &egui::Context, t: &Theme, i: usize, e: &Entry, words: &[String], asked: &mut Asked) -> bool {
+fn plugin_window(ctx: &egui::Context, t: &Theme, i: usize, e: &Entry, words: &[String], mic_apps: &mut MicApps, asked: &mut Asked) -> bool {
     // The settings take up to this much of the window's height, scrolling past
     // it. (Asked for outright: the window keeps the size of its first, sizing
     // frame, which would cut the list short.)
@@ -377,7 +378,12 @@ fn plugin_window(ctx: &egui::Context, t: &Theme, i: usize, e: &Entry, words: &[S
         ui.add_space(8.0);
         crate::ui::scroll::vertical().id_salt(("plugin_window", e.meta.id)).max_height(tall).min_scrolled_height(tall).auto_shrink([false, true]).show(ui, |ui| {
             for def in defs {
-                if let Some(v) = setting_widget(ui, t, i, def, e.settings.get(def.key), words) {
+                let changed = if e.meta.id == rencord::plugins::mic_soundboard::ID && def.key == "appSource" {
+                    mic_app_widget(ui, t, i, def, &e.settings.text(def.key), words, mic_apps)
+                } else {
+                    setting_widget(ui, t, i, def, e.settings.get(def.key), words)
+                };
+                if let Some(v) = changed {
                     asked.changes.push((i, def.key, v));
                 }
             }
@@ -387,6 +393,44 @@ fn plugin_window(ctx: &egui::Context, t: &Theme, i: usize, e: &Entry, words: &[S
     let layer = |id: &str| egui::LayerId::new(egui::Order::Foreground, egui::Id::new(id));
     ctx.set_sublayer(layer("settings_window"), layer("guild_dialog_dim"));
     closed
+}
+
+/// MicSoundboard's application audio source: a list of the other applications
+/// playing sound now, plus Off, with a Refresh button (the listing runs off
+/// the UI thread).
+fn mic_app_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingDef, current: &str, words: &[String], apps: &mut MicApps) -> Option<SettingValue> {
+    let mut out = None;
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    ui.label(plugin_search::marked(t, tr(def.label), words, false, body, t.header_primary, f32::INFINITY));
+    apps.poll(ui.ctx());
+    apps.ensure_listed();
+    let current = current.trim();
+    let chosen = if current.is_empty() { tr("Off").to_string() } else { current.to_string() };
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - 96.0).max(140.0);
+        crate::ui::select::Select::from_id_salt(("mic_app_source", salt)).width(width).selected_text(chosen).show_ui(ui, |ui| {
+            if crate::ui::select::option(ui, current.is_empty(), tr("Off")).clicked() {
+                out = Some(SettingValue::Text(String::new()));
+            }
+            let mut names = apps.names.clone();
+            if !current.is_empty() && !names.iter().any(|name| name == current) {
+                names.push(current.to_string());
+            }
+            for name in names {
+                if crate::ui::select::option(ui, current == name.as_str(), &name).clicked() {
+                    out = Some(SettingValue::Text(name));
+                }
+            }
+        });
+        if Button::secondary("Refresh").size(Size::Sm).show(ui, t).clicked() {
+            apps.refresh();
+        }
+    });
+    if !def.description.is_empty() {
+        ui.label(plugin_search::marked(t, tr(def.description), words, false, FontId::proportional(12.0), t.text_muted, f32::INFINITY));
+    }
+    ui.add_space(8.0);
+    out
 }
 
 /// The plugins from files: each one's switch, and the warning to confirm
