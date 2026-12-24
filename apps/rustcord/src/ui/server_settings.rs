@@ -392,6 +392,7 @@ enum Page {
     ChOverview,
     ChPerms,
     ChInvites,
+    ChIntegrations,
 }
 
 /// A form's values as loaded (`orig`) and as edited (`cur`).
@@ -1224,6 +1225,9 @@ impl RustCord {
                 }
                 if p & MANAGE_CHANNELS != 0 && !thread && ch.kind != channel_kind::GUILD_CATEGORY {
                     v.push(Page::ChInvites);
+                }
+                if self.channel_has_integrations(ch) {
+                    v.push(Page::ChIntegrations);
                 }
             }
         }
@@ -2064,6 +2068,7 @@ impl RustCord {
                 item(ui, st, Page::ChOverview, "Overview");
                 item(ui, st, Page::ChPerms, "Permissions");
                 item(ui, st, Page::ChInvites, "Invites");
+                item(ui, st, Page::ChIntegrations, "Integrations");
                 if pages.contains(&Page::ChOverview) {
                     side_sep(ui, t);
                     let label = if ch.kind == channel_kind::GUILD_CATEGORY { "Delete Category" } else { "Delete Channel" };
@@ -2103,6 +2108,7 @@ impl RustCord {
             (Target::Channel(c), Page::ChInvites) => {
                 self.ss_invites(ui, t, st, acts, &tag_ch_invites(c), &format!("/channels/{c}/invites"), false)
             }
+            (Target::Channel(c), Page::ChIntegrations) => self.ss_channel_integrations(ui, t, acts, c),
             _ => {}
         }
     }

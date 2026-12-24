@@ -5688,16 +5688,10 @@ impl RustCord {
                                 self.invite_cards(ui, m, &keys, actions);
                             }
                             self.attachments_ui(ui, &s.attachments, self.sensitive_mask(m), (m.channel_id, m.id), actions);
-                            let origin = m
-                                .message_reference
-                                .as_ref()
-                                .and_then(|r| r.channel_id)
-                                .and_then(|c| self.store.channels.get(&c))
-                                .map(|c| format!("#{} • ", Store::channel_label(c)))
-                                .unwrap_or_default();
                             // Discord's: the time today, "Yesterday at …", a weekday within the week.
                             let when = crate::dates::cached_iso(&s.timestamp, Shown::Relative(Relative::Recent));
-                            ui.label(RichText::new(format!("{origin}{when}")).size(12.0).color(t.text_muted));
+                            let here = self.store.channels.get(&m.channel_id).and_then(|c| c.guild_id);
+                            super::forward_source::show(ui, t, &self.store, m.message_reference.as_ref(), here, &when);
                         });
                     });
                     let r = inner.response.rect;

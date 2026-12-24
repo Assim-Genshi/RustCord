@@ -16,6 +16,7 @@ pub mod reactions;
 mod expression;
 pub mod fake_nitro;
 pub mod forum;
+mod forward_source;
 pub(crate) mod friends;
 pub(crate) mod context_apps;
 pub mod friend_nickname;
