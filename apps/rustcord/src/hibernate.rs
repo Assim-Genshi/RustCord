@@ -46,10 +46,6 @@ pub struct State {
 }
 
 impl State {
-    pub fn hibernated(&self) -> bool {
-        self.hibernated
-    }
-
     /// One look: `enabled` is the master setting, `on_game` the fullscreen
     /// game toggle, `minimized` says the window is in the tray or minimized,
     /// and `game` says a game is in the window in front.
