@@ -84,6 +84,8 @@ pub struct GoLive {
     setup: Setup,
     pub gen: u64,
     pub connected: bool,
+    /// Alone in the stream: DAVE has no peer yet, so no frames are sent until someone joins.
+    pub waiting: bool,
     pub handle: Option<Arc<voice::StreamHandle>>,
     /// What the stream becomes once its capture has switched (Stream Settings).
     changing: Option<(voice::ScreenSource, voice::StreamQuality, bool)>,
@@ -677,6 +679,7 @@ impl RustCord {
             setup: Setup::default(),
             gen: next_gen(),
             connected: false,
+            waiting: false,
             handle: None,
             changing: None,
             viewers: Vec::new(),
@@ -1028,12 +1031,28 @@ impl RustCord {
         match e {
             voice::StreamEvent::Connected => {
                 if let Some(g) = self.go_live.as_mut().filter(|_| mine) {
-                    log::info!("go live: live (stream {gen})");
                     g.connected = true;
                 }
                 if let Some(w) = self.watching.iter_mut().find(|w| w.gen == gen) {
-                    log::info!("watch: connected (stream {gen})");
                     w.connected = true;
+                }
+            }
+            voice::StreamEvent::WaitingForPeer => {
+                if let Some(g) = self.go_live.as_mut().filter(|_| mine) {
+                    g.waiting = true;
+                    log::info!("go live: waiting for another participant to join the stream (stream {gen}); no video is sent until then");
+                }
+                if self.watching.iter().any(|w| w.gen == gen) {
+                    log::info!("watch: waiting for another participant in the stream (stream {gen})");
+                }
+            }
+            voice::StreamEvent::Ready => {
+                if let Some(g) = self.go_live.as_mut().filter(|_| mine) {
+                    g.waiting = false;
+                    log::info!("go live: live (stream {gen})");
+                }
+                if self.watching.iter().any(|w| w.gen == gen) {
+                    log::info!("watch: connected (stream {gen})");
                 }
             }
             voice::StreamEvent::Ping(_) => {}
@@ -1118,8 +1137,11 @@ impl RustCord {
                         log::info!("watch stats ({}): {}", w.streamer, fmt(&h.stats()));
                     }
                 }
-                if let Some(h) = self.go_live.as_ref().and_then(|g| g.handle.as_ref()) {
-                    log::info!("go live stats: {}", fmt(&h.stats()));
+                if let Some(g) = self.go_live.as_ref().filter(|g| g.handle.is_some()) {
+                    let note = if g.waiting { " (waiting for another participant to join; no video is sent until then)" } else { "" };
+                    if let Some(h) = &g.handle {
+                        log::info!("go live stats: {}{note}", fmt(&h.stats()));
+                    }
                 }
             }
         }
