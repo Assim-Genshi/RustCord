@@ -4805,11 +4805,11 @@ impl RustCord {
                     self.compose.focus_composer = true;
                 }
             }
-            rencord::ActionOutcome::Translate { from, to, below } => {
+            rencord::ActionOutcome::Translate { from, to, below, online } => {
                 if let Some(m) = self.store.message(channel, msg) {
                     let text = m.content.clone();
                     let context = self.store.messages.get(&channel).map(|c| crate::translate::context(&c.list, msg)).unwrap_or_default();
-                    self.translator.translate(&self.ctx, msg, &text, context, from.as_deref(), to.as_deref(), below);
+                    self.translator.translate(&self.ctx, msg, &text, context, from.as_deref(), to.as_deref(), below, online);
                 }
             }
             _ => {}

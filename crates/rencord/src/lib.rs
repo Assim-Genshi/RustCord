@@ -107,10 +107,11 @@ pub enum ActionOutcome {
     InsertMention(Id),
     /// Copy text to the local clipboard, only on a user action.
     CopyText(String),
-    /// Translate the message's text on this PC: from a language tag ("pt")
-    /// or the one it's in (`None`), into one or RustCord's language
-    /// (`None`). It takes the text's place, or with `below` shows under it.
-    Translate { from: Option<String>, to: Option<String>, below: bool },
+    /// Translate the message's text on this PC, or with `online` by MyMemory
+    /// and Google: from a language tag ("pt") or the one it's in (`None`),
+    /// into one or RustCord's language (`None`). It takes the text's place, or
+    /// with `below` shows under it.
+    Translate { from: Option<String>, to: Option<String>, below: bool, online: bool },
 }
 
 /// A Rencord plugin. Every hook has a no-op default, so a plugin only

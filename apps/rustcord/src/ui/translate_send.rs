@@ -217,13 +217,14 @@ impl RustCord {
             return false;
         };
         let (from, to) = plugin::send_languages(settings);
+        let online = plugin::online(settings);
         let kept = self.mention_spans(text, ch);
         match on_send(self.translator.outgoing(ch), text, &kept) {
             OnSend::Send => self.translator.outgoing(ch).is_some_and(|o| o.holds(text)) && enter_held(&self.ctx),
             OnSend::Wait => true,
             OnSend::Translate => {
                 self.translator
-                    .translate_outgoing(&self.ctx, ch, text, kept, from.as_deref(), &to);
+                    .translate_outgoing(&self.ctx, ch, text, kept, from.as_deref(), &to, online);
                 true
             }
         }

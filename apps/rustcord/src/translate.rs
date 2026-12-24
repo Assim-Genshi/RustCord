@@ -16,6 +16,7 @@
 //! (Vencord's Auto Translate, see [`Outgoing`]).
 
 mod langid;
+mod online;
 
 use discord::model::{Id, Message};
 use eframe::egui;
@@ -99,6 +100,9 @@ struct Job {
     context: String,
     from: Option<&'static str>,
     to: &'static str,
+    /// By the online services instead of the offline models (the Translate
+    /// plugin's engine setting): see [`online`].
+    online: bool,
 }
 
 pub struct Translator {
@@ -231,13 +235,13 @@ impl Translator {
     /// On a message showing its translation, it goes back to the original
     /// instead.
     #[allow(clippy::too_many_arguments)]
-    pub fn translate(&mut self, ctx: &egui::Context, msg: Id, text: &str, context: String, from: Option<&str>, to: Option<&str>, below: bool) {
+    pub fn translate(&mut self, ctx: &egui::Context, msg: Id, text: &str, context: String, from: Option<&str>, to: Option<&str>, below: bool, online: bool) {
         if self.get(msg, text).is_some_and(|(state, _)| matches!(state, State::Done { .. } | State::Same(_))) {
             self.shown.remove(&msg);
             return;
         }
         let to = to.and_then(tag).unwrap_or_else(interface_language);
-        let job = Job { key: Key::Message(msg), text: text.to_string(), kept: Vec::new(), context, from: from.and_then(tag), to };
+        let job = Job { key: Key::Message(msg), text: text.to_string(), kept: Vec::new(), context, from: from.and_then(tag), to, online };
         let state = self.queue(ctx, job);
         self.shown.insert(msg, Shown { source: fingerprint(text), below, state });
     }
@@ -245,13 +249,13 @@ impl Translator {
     /// Translate the message box's `text` (trimmed) in `channel` before
     /// it's sent: from `from` (detected if `None`) into `to`, keeping the
     /// `kept` byte ranges (its mentions) as they are.
-    pub fn translate_outgoing(&mut self, ctx: &egui::Context, channel: Id, text: &str, kept: Vec<Range<usize>>, from: Option<&str>, to: &str) {
+    pub fn translate_outgoing(&mut self, ctx: &egui::Context, channel: Id, text: &str, kept: Vec<Range<usize>>, from: Option<&str>, to: &str, online: bool) {
         let to = tag(to).unwrap_or("en");
         let mut outgoing = Outgoing::new(text, to);
         self.requests += 1;
         outgoing.request = self.requests;
         // (No context: your messages around it may be translations already.)
-        let job = Job { key: Key::Draft { channel, request: outgoing.request }, text: text.to_string(), kept, context: String::new(), from: from.and_then(tag), to };
+        let job = Job { key: Key::Draft { channel, request: outgoing.request }, text: text.to_string(), kept, context: String::new(), from: from.and_then(tag), to, online };
         outgoing.state = self.queue(ctx, job);
         self.outgoing.insert(channel, outgoing);
     }
@@ -355,6 +359,8 @@ struct Held {
     /// had (whatlang guesses instead until the worker next goes idle).
     identifier: Option<Option<LangId>>,
     net: Net,
+    /// When MyMemory may be asked again, once its quota is used up.
+    mymemory_again: Option<Instant>,
 }
 
 fn work(inbox: &Receiver<Job>, updates: &Sender<(Key, State)>, ctx: &egui::Context) {
@@ -386,6 +392,9 @@ fn translate(job: &Job, held: &mut Held, send: &dyn Fn(State)) -> Result<State, 
     let pieces = pieces(&job.text, &job.kept);
     if !pieces.iter().any(|p| p.translate) {
         return Err(crate::i18n::tr("There's nothing to translate in this message").to_string());
+    }
+    if job.online {
+        return online::translate(job, &pieces, held, send);
     }
     let from = match job.from {
         Some(from) => Some(from),
