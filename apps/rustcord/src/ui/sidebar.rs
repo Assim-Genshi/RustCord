@@ -10,6 +10,7 @@ use eframe::egui::{
     self, pos2, scroll_area::ScrollBarVisibility, vec2, Align2, CentralPanel, Color32, FontId, Frame, Label, Margin,
     Rect, Response, ScrollArea, Sense, Stroke, TopBottomPanel, Ui,
 };
+use std::borrow::Cow;
 
 /// DM menu actions past the plain rows: Unmute, and Mute for each of
 /// [`MUTE_TIMES`] (from `DM_MUTE_FOR` on).
@@ -851,6 +852,46 @@ fn thread_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool,
     resp
 }
 
+/// Extra height above and below the scroll viewport whose rows are still
+/// drawn, so a frame of scrolling has its neighbours ready.
+const CHANNEL_ROW_OVERSCAN: f32 = 120.0;
+
+/// The slice of a virtualised row list to draw, and the space around it.
+struct RowWindow {
+    /// Indices of rows intersecting the viewport (empty when none do).
+    range: std::ops::Range<usize>,
+    /// Height of the rows before `range`.
+    prefix: f32,
+    /// Sum of the heights in `range`.
+    covered: f32,
+    /// Sum of all rows' heights.
+    total: f32,
+}
+
+/// Which rows of a list with the given heights (`0.0`: folded away) are in
+/// view. `list_top` is where the list starts in content coordinates;
+/// the viewport is `view_min..view_max` in the same coordinates.
+fn channel_row_window(heights: &[f32], list_top: f32, view_min: f32, view_max: f32, overscan: f32) -> RowWindow {
+    let lo = view_min - overscan;
+    let hi = view_max + overscan;
+    let (mut y, mut first, mut last, mut prefix, mut covered) = (list_top, None, 0usize, 0.0, 0.0);
+    for (i, &height) in heights.iter().enumerate() {
+        let top = y;
+        y += height;
+        if height <= 0.0 || top + height <= lo || top >= hi {
+            continue;
+        }
+        if first.is_none() {
+            first = Some(i);
+            prefix = top - list_top;
+        }
+        last = i + 1;
+        covered += height;
+    }
+    let range = first.map_or(0..0, |first| first..last);
+    RowWindow { range, prefix, covered, total: y - list_top }
+}
+
 impl RustCord {
     /// Incoming friend requests for the badges: none while Rencord's
     /// NoPendingCount hides them.
@@ -1074,7 +1115,7 @@ impl RustCord {
                     axis.gap(ui, 6.0);
                 }
                 // DMs with unread mentions, newest first, each with its count.
-                for id in self.store.dm_list().into_iter().filter(|c| self.store.mentions(*c) > 0) {
+                for id in self.store.dm_list().iter().copied().filter(|c| self.store.mentions(*c) > 0) {
                     let Some(c) = self.store.channels.get(&id) else { continue };
                     let name = self.store.label(c);
                     let r = server_icon(
@@ -1926,7 +1967,7 @@ impl RustCord {
                 if let Some(y) = restore_y {
                     area = area.vertical_scroll_offset(y);
                 }
-                let out = area.show(ui, |ui| {
+                let out = area.show_viewport(ui, |ui, viewport| {
                     match self.current_guild {
                         Some(crate::app::FAVORITES) => self.favorites_list(ui, &t),
                         Some(g) => {
@@ -1943,7 +1984,7 @@ impl RustCord {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             // Banner, Boost Goal, Events / Server Shop / Members / Server Boosts.
                             self.guild_list_header(ui, g, &t, banner.as_deref());
-                            self.guild_channels(ui, g, &t)
+                            self.guild_channels(ui, g, &t, viewport)
                         }
                         None if self.discover.is_some() => {
                             ui.add_space(8.0);
@@ -2201,8 +2242,64 @@ impl RustCord {
         self.api("chan-reorder", reqwest::Method::PATCH, format!("/guilds/{gid}/channels"), Some(serde_json::Value::Array(body)));
     }
 
-    fn guild_channels(&mut self, ui: &mut Ui, gid: Id, t: &Theme) {
-        let mut rows = self.store.channel_rows(gid);
+    /// Height of one guild channel row in the sidebar, or `None` when the
+    /// row folds away with its category (see `guild_channels`). Mirrors the
+    /// allocations in the drawing loop so the virtualised layout matches.
+    fn channel_row_height(&self, row: &ChannelRow, page_open: bool) -> Option<f32> {
+        let row_h = super::dense(34.0);
+        match row {
+            // Discord: 16 px above a 24 px header.
+            ChannelRow::Category { .. } | ChannelRow::Pinned => Some(16.0 + 24.0),
+            ChannelRow::Thread { id, category, .. } => {
+                if category.is_some_and(|p| self.collapsed.contains(&p)) && !self.channel_row_selected(*id, page_open) {
+                    if !self.store.is_unread(*id) && self.store.mentions(*id) == 0 {
+                        return None;
+                    }
+                }
+                Some(row_h)
+            }
+            ChannelRow::Channel { id, kind, parent, .. } => {
+                let folded = parent.is_some_and(|p| self.collapsed.contains(&p));
+                // A folded category still shows its voice channels with
+                // people in them, like Discord (their people as avatars).
+                let occupied = channel_kind::is_voice(*kind) && self.store.voice.get(id).is_some_and(|v| !v.is_empty());
+                if folded && !self.channel_row_selected(*id, page_open) && !occupied {
+                    if !self.store.is_unread(*id) && self.store.mentions(*id) == 0 {
+                        return None;
+                    }
+                }
+                let mut height = row_h;
+                if *kind == channel_kind::GUILD_STAGE_VOICE && self.store.stage_instances.get(id).is_some() {
+                    height += super::dense(18.0);
+                }
+                if *kind == channel_kind::GUILD_VOICE {
+                    let ch = self.store.channels.get(id);
+                    let status = ch.and_then(|c| self.store.voice_status_of(c));
+                    let may_set = ch.and_then(|c| self.store.channel_perms(c)).is_some_and(|p| p & SET_VOICE_CHANNEL_STATUS != 0);
+                    let in_it = self.voice.as_ref().is_some_and(|v| v.channel == *id);
+                    if status.is_some() || (in_it && may_set) {
+                        height += super::dense(18.0);
+                    }
+                    if let Some(users) = self.store.voice.get(id).filter(|v| !v.is_empty()) {
+                        height += if folded || self.voice_names_hidden.contains(id) {
+                            super::dense(32.0)
+                        } else {
+                            users.len() as f32 * super::dense(32.0)
+                        };
+                    }
+                }
+                Some(height)
+            }
+        }
+    }
+
+    fn channel_row_selected(&self, id: Id, page_open: bool) -> bool {
+        self.current_channel == Some(id) && !page_open
+    }
+
+    fn guild_channels(&mut self, ui: &mut Ui, gid: Id, t: &Theme, viewport: Rect) {
+        let cached = self.store.channel_rows_shared(gid);
+        let mut rows: Cow<'_, [ChannelRow]> = Cow::Borrowed(&cached);
         // The thread that's open shows under its channel too, joined or not
         // (a forum post you're reading, say).
         if let Some(th) = self.current_channel.and_then(|c| self.store.channels.get(&c)).filter(|c| channel_kind::is_thread(c.kind) && c.guild_id == Some(gid)) {
@@ -2214,7 +2311,7 @@ impl RustCord {
                     _ => None,
                 };
                 let has_more = matches!(rows.get(at + 1), Some(ChannelRow::Thread { .. }));
-                rows.insert(at + 1, ChannelRow::Thread { id: th.id, name: Store::channel_label(th), category, last: !has_more });
+                rows.to_mut().insert(at + 1, ChannelRow::Thread { id: th.id, name: Store::channel_label(th).into(), category, last: !has_more });
             }
         }
         let mut select = None;
@@ -2264,7 +2361,19 @@ impl RustCord {
             Some(Ok(_)) => self.guild_pages.reorder_undo.clear(),
             None => {}
         }
-        for row in &rows {
+        // Virtualised: rows outside the scroll viewport (plus a small margin)
+        // only take their height, they are not laid out or drawn.
+        let heights: Vec<f32> = rows.iter().map(|row| self.channel_row_height(row, page_open).unwrap_or(0.0)).collect();
+        let list_top = ui.cursor().top() - ui.max_rect().top();
+        let window = channel_row_window(&heights, list_top, viewport.min.y, viewport.max.y, CHANNEL_ROW_OVERSCAN);
+        if window.prefix > 0.0 {
+            ui.add_space(window.prefix);
+        }
+        for index in window.range.clone() {
+            let row = &rows[index];
+            if heights[index] <= 0.0 {
+                continue;
+            }
             match row {
                 ChannelRow::Category { id, name } => {
                     // Discord: 16 px above a 24 px row, 14 px medium in --channels-default.
@@ -2614,6 +2723,10 @@ impl RustCord {
                 }
             }
         }
+        let rest = window.total - window.prefix - window.covered;
+        if rest > 0.0 {
+            ui.add_space(rest);
+        }
         if let Some(id) = toggle {
             self.set_category_collapsed(id, !self.collapsed.contains(&id));
         }
@@ -2773,14 +2886,14 @@ impl RustCord {
 
         let mut select = None;
         // Pinned DMs first (Discord: its own group, newest message first like the rest).
-        let pinned: Vec<Id> = self.store.dm_list().into_iter().filter(|id| self.store.pinned_dms.contains(id)).collect();
+        let pinned: Vec<Id> = self.store.dm_list().iter().copied().filter(|id| self.store.pinned_dms.contains(id)).collect();
         let mut menu_at: Option<(Id, egui::Pos2)> = None;
         let mut hovered_dm = None;
         let mut close_dm: Option<(Id, bool)> = None;
         let mut leave_group: Option<Id> = None;
         let mut wave_dm: Option<Id> = None;
         let mut order = pinned.clone();
-        order.extend(self.store.dm_list().into_iter().filter(|id| !pinned.contains(id)));
+        order.extend(self.store.dm_list().iter().copied().filter(|id| !pinned.contains(id)));
         for id in order {
             let is_pinned = pinned.contains(&id);
             let Some(c) = self.store.channels.get(&id) else { continue };
@@ -3456,5 +3569,37 @@ mod rail_tests {
                 });
             });
         }
+    }
+
+    #[test]
+    fn channel_row_window_tracks_the_viewport() {
+        // A header takes the first 50 px; the rows start below it.
+        // Height 0 means a row folded away with its category.
+        let heights = [40.0, 34.0, 0.0, 34.0, 34.0, 40.0];
+        let total = 40.0 + 34.0 + 34.0 + 34.0 + 40.0;
+        let window = channel_row_window(&heights, 50.0, 0.0, 100.0, 0.0);
+        assert_eq!(window.range, 0..2);
+        assert_eq!((window.prefix, window.covered, window.total), (0.0, 74.0, total));
+
+        // Scrolled down: rows 1, 3 and 4 show (row 2 folds away).
+        let window = channel_row_window(&heights, 50.0, 100.0, 160.0, 0.0);
+        assert_eq!(window.range, 1..5);
+        assert_eq!((window.prefix, window.covered), (40.0, 102.0));
+
+        // The overscan brings the next row in early.
+        let window = channel_row_window(&heights, 50.0, 0.0, 70.0, 0.0);
+        assert_eq!(window.range, 0..1);
+        let window = channel_row_window(&heights, 50.0, 0.0, 70.0, 25.0);
+        assert_eq!(window.range, 0..2);
+
+        // Past the end: nothing is drawn, the list's height is still kept.
+        let window = channel_row_window(&heights, 50.0, 300.0, 400.0, 0.0);
+        assert!(window.range.is_empty());
+        assert_eq!((window.prefix, window.covered, window.total), (0.0, 0.0, total));
+
+        // An empty list has no rows and no height.
+        let window = channel_row_window(&[], 50.0, 0.0, 100.0, 0.0);
+        assert!(window.range.is_empty());
+        assert_eq!(window.total, 0.0);
     }
 }
