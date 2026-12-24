@@ -10,16 +10,20 @@ on:
     branches: [main]
     tags: ["v*"]
     paths-ignore: &no-app-code
-      # Nothing here ends up in RustCord. (A version tag always builds.)
+      # Nothing here ends up in RustCord for Windows. (A version tag always builds.)
       - "*.md"
       - "bucket/**"
       - "docs/**"
+      - "packaging/linux/**"
+      - "packaging/macos/**"
       - "packaging/winget/**"
       - "server/**"
       - "trailer/**"
       - "website/**"
       - ".github/ISSUE_TEMPLATE/**"
       - ".github/*.*"
+      - ".github/workflows/linux.yml"
+      - ".github/workflows/macos.yml"
       - ".github/workflows/package-managers.yml"
       - ".github/workflows/website.yml"
   pull_request:
@@ -35,12 +39,14 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
+# The installer and the tests run side by side, each on its own machine: they compile
+# everything in different ways, so one gains nothing from waiting for the other.
 jobs:
   build:
     # The commit that starts a version ("RustCord 1.2.3: ...") is pushed with its tag, which
     # builds the same code: once is enough.
-    if: ${{ github.event_name != 'push' || github.ref_type == 'tag' || !startsWith(github.event.head_commit.message, 'RustCord 0.') }}
-    strategy:
+    if: &once ${{ github.event_name != 'push' || github.ref_type == 'tag' || !startsWith(github.event.head_commit.message, 'RustCord 0.') }}
+    strategy: &machines
       fail-fast: false
       matrix:
         include:
@@ -50,11 +56,13 @@ jobs:
             arch: arm64
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v7
+      - &checkout
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Install NASM
+      - &nasm
+        name: Install NASM
         if: matrix.arch == 'x64'
         # BoringSSL (crates/discord's connection to Discord) builds its assembly
         # with it. (LLVM, for its bindings, is already on GitHub's image.)
@@ -62,9 +70,18 @@ jobs:
           choco install nasm --no-progress -y
           "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      - uses: dtolnay/rust-toolchain@stable
+      - &rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      - &cache
+        # The compiled dependencies, kept between runs. Only main saves them: GitHub keeps
+        # 10 GB for the whole repository, and copies from pull requests and version tags,
+        # which no other run can use, mostly pushed main's out before one could use them.
+        uses: Swatinem/rust-cache@v2
+        with:
+          # (Cargo doesn't notice a change inside ARM64's CMake file.)
+          key: ${{ hashFiles('packaging/windows-arm64.*') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check Cargo.lock is up to date
         # build-installer.cmd would quietly update it (a version bump needs
@@ -142,6 +159,20 @@ jobs:
             dist/*-arm64.exe
             dist/*-arm64.exe.sha256
           if-no-files-found: error
+
+  test:
+    if: *once
+    strategy: *machines
+    runs-on: ${{ matrix.runner }}
+    env:
+      # Without debug information the tests build faster and their cache is smaller. A
+      # failed test still says its file and line.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - *checkout
+      - *nasm
+      - *rust
+      - *cache
 
       - name: Test
         shell: cmd
