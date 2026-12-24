@@ -1591,6 +1591,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             Command::FetchThemeImports { quick, generation, css } => crate::backend::spawn_theme_imports(client.clone(), quick, generation, css, em.clone()),
             Command::FetchWallpaper { url, backdrop, view } => crate::backend::spawn_wallpaper_fetch(client.clone(), url, backdrop, view, em.clone()),
             Command::FetchSpotifyPage(src) => crate::backend::spawn_spotify_page(client.clone(), src, em.clone()),
+            Command::FetchUsrbg => em.emit(Event::Usrbg { result: Err("USRBG is not available in demo mode".into()) }),
             Command::FetchTextPreview(url) => {
                 // The demo's text attachments: a Rust file and some Markdown.
                 let text = if url.ends_with(".md") { DEMO_NOTES } else { DEMO_SOURCE };

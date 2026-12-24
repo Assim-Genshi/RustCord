@@ -785,6 +785,11 @@ pub struct RustCord {
     pub voice_warning: crate::ui::voice_warning::VoiceWarning,
     /// The SpotifyControls plugin's player.
     pub spotify_panel: crate::ui::spotify_player::SpotifyPanel,
+    /// USRBG plugin: its banner list, whether it's loading, and whether the
+    /// last attempt failed (until the plugin is toggled again).
+    usrbg: Option<rencord::plugins::usrbg::Data>,
+    usrbg_loading: bool,
+    usrbg_failed: bool,
     /// "Leaving RustCord": a link to a non-Discord site, waiting for an answer.
     pub leaving: Option<crate::ui::leaving::Leaving>,
     /// FakeNitro's "Hold on!": a message or edit waiting for an answer.
@@ -1189,6 +1194,9 @@ impl RustCord {
             spam_warnings: Default::default(),
             voice_warning: Default::default(),
             spotify_panel: Default::default(),
+            usrbg: None,
+            usrbg_loading: false,
+            usrbg_failed: false,
             leaving: None,
             fake_nitro_ask: None,
             fake_nitro_gif: None,
@@ -2520,6 +2528,7 @@ impl RustCord {
             },
             Event::ThemeImports { quick, generation, css, failed } => self.theme_imports_fetched(quick, generation, css, failed),
             Event::Wallpaper { url, backdrop, result } => self.wallpaper_fetched(url, backdrop, result),
+            Event::Usrbg { result } => self.usrbg_finished(result),
             Event::DetectablesSaved(result) => {
                 if let Ok(games) = result {
                     log::info!("games: Discord's list has {games} games for this system");
@@ -4751,6 +4760,64 @@ impl RustCord {
         }
     }
 
+    /// Fetch USRBG's list once while the plugin is on; anything kept is
+    /// dropped as soon as it's switched off, so the host is only ever asked
+    /// while the user has the plugin enabled.
+    fn usrbg_tick(&mut self) {
+        if self.rencord.enabled(rencord::plugins::usrbg::ID).is_none() {
+            if self.usrbg.is_some() || self.usrbg_loading || self.usrbg_failed {
+                self.usrbg = None;
+                self.usrbg_loading = false;
+                self.usrbg_failed = false;
+            }
+            return;
+        }
+        if self.usrbg.is_some() || self.usrbg_loading || self.usrbg_failed {
+            return;
+        }
+        self.usrbg_loading = true;
+        self.backend.send(Command::FetchUsrbg);
+    }
+
+    fn usrbg_finished(&mut self, result: Result<rencord::plugins::usrbg::Data, String>) {
+        self.usrbg_loading = false;
+        if self.rencord.enabled(rencord::plugins::usrbg::ID).is_none() {
+            self.usrbg = None;
+            self.usrbg_failed = false;
+            return;
+        }
+        match result {
+            Ok(data) => {
+                self.usrbg = Some(data);
+                self.usrbg_failed = false;
+            }
+            Err(e) => {
+                log::info!("usrbg: the banner list wasn't loaded: {e}");
+                self.usrbg_failed = true;
+            }
+        }
+    }
+
+    /// The banner to draw for `user`: their USRBG banner when the plugin
+    /// picks it, else `nitro` (the profile's own banner) unchanged.
+    pub(crate) fn banner_with_usrbg(&self, user: Id, nitro: Option<String>) -> Option<String> {
+        if let Some(plugin) = self.rencord.enabled(rencord::plugins::usrbg::ID) {
+            let options = rencord::plugins::usrbg::Options::new(&plugin.settings);
+            if let Some(url) = options.banner(user, nitro.as_deref(), self.usrbg.as_ref()) {
+                return Some(url);
+            }
+        }
+        nitro
+    }
+
+    /// The USRBG background for a voice tile, when the plugin and its
+    /// Voice backgrounds setting are on.
+    pub(crate) fn usrbg_voice_background(&self, user: Id) -> Option<String> {
+        let plugin = self.rencord.enabled(rencord::plugins::usrbg::ID)?;
+        let options = rencord::plugins::usrbg::Options::new(&plugin.settings);
+        options.voice_background_url(user, self.usrbg.as_ref())
+    }
+
     /// Send an edit as it is (Rencord plugins still have their say).
     pub fn submit_edit(&mut self, mut e: EditState) {
         if !self.rencord.before_edit(e.channel, &mut e.text) {
@@ -6164,6 +6231,7 @@ impl eframe::App for RustCord {
         let frame_start = Instant::now();
         crate::emoji::pump_text_emoji(ctx);
         self.store.show_hidden = self.rencord.enabled("ShowHiddenChannels").is_some();
+        self.usrbg_tick();
         if !self.corners_rounded {
             self.corners_rounded = true;
             use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
