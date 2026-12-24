@@ -701,6 +701,14 @@ pub struct LocalPrefs {
     /// Spotify player pages, no webview made ahead on a hover). Your Discord
     /// settings themselves stay as they are.
     pub high_performance: bool,
+    /// Settings → System → Game Mode / Tray Hibernation: after 15 seconds
+    /// minimized to the tray or hidden in the notification area (and while a
+    /// fullscreen game is in front, with `hibernate_on_game`), pause
+    /// animations and release decoded picture, GIF and video caches. Off by
+    /// default; calls, the Gateway, sounds and Rich Presence keep running.
+    pub hibernation: bool,
+    /// Also hibernate while a fullscreen game is in front (`hibernation` on).
+    pub hibernate_on_game: bool,
     /// Activity Privacy → "Listening to SoundCloud": what SoundCloud plays
     /// in a browser shows in your presence (`crate::soundcloud`). On by default.
     pub soundcloud_status: bool,
@@ -992,7 +1000,7 @@ impl LocalPrefs {
 
 impl Default for LocalPrefs {
     fn default() -> Self {
-        Self { call_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, call_chat_width: 480.0, dm_call_height: None, theme_color: None,
+        Self { call_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, hibernation: false, hibernate_on_game: true, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, call_chat_width: 480.0, dm_call_height: None, theme_color: None,
             spellcheck: true,
             self_mute: false,
             self_deaf: false,
