@@ -265,6 +265,9 @@ pub struct RustCord {
     pub scroll_marks: std::cell::RefCell<HashMap<Id, (Id, f32)>>,
     /// Messages and reactions moving in and out of the open chat.
     pub message_motion: std::cell::RefCell<crate::ui::message_motion::MessageMotion>,
+    /// Parsed markdown and measured header times kept between frames by the
+    /// message list (see `ui::chat_cache`).
+    pub chat_cache: std::cell::RefCell<crate::ui::chat_cache::ChatCaches>,
     /// Your edits and deletes shown before Discord answered, oldest first:
     /// (message, deleted, the message as it was), put back if it refuses.
     unconfirmed: Vec<(Id, bool, Message)>,
@@ -944,6 +947,7 @@ impl RustCord {
             fold_save_at: None,
             scroll_marks: Default::default(),
             message_motion: Default::default(),
+            chat_cache: Default::default(),
             unconfirmed: Vec::new(),
             relationship_undo: HashMap::new(),
             status_undo: None,
