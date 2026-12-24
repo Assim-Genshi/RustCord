@@ -1465,6 +1465,21 @@ impl RustCord {
     }
 }
 
+/// In a compact row, how wide the name may be from `left` (what remains of
+/// the row after its time and avatar): the message text keeps 100 px and
+/// the 24 px right gap beside it.
+fn compact_name_room(left: f32) -> f32 {
+    (left - 24.0 - 100.0).max(0.0)
+}
+
+/// In a compact row, how wide the message text may be from `left` (what
+/// remains after the time, name and badges): the 24 px right gap stays
+/// free, and the text never runs past the row's edge (a narrow panel used
+/// to force 100 px and cut the text off).
+fn compact_text_room(left: f32) -> f32 {
+    (left - 24.0).max(0.0)
+}
+
 impl RustCord {
     /// The header's member list button (Ctrl + U too): a thread's roster, a
     /// server's or group's member list, or a DM's profile panel (only where
@@ -4761,8 +4776,12 @@ impl RustCord {
                 self.timed_out_icon(ui, m);
                 let name_font = self.author_font(m, crate::style::medium(text_px()));
                 let (shown, also) = self.header_names(m);
-                let name = self
-                    .name_label(ui, m, Label::new(RichText::new(shown).font(name_font).color(self.name_color(m))).sense(Sense::click()), Some(false))
+                let name_room = compact_name_room(ui.available_width());
+                let name = ui
+                    .allocate_ui_with_layout(vec2(name_room, line), Layout::left_to_right(Align::Center), |ui| {
+                        self.name_label(ui, m, Label::new(RichText::new(shown).font(name_font).color(self.name_color(m))).truncate().sense(Sense::click()), Some(false))
+                    })
+                    .inner
                     .on_hover_cursor(CursorIcon::PointingHand);
                 open_profile(&name, actions);
                 if let Some(also) = also {
@@ -4779,7 +4798,7 @@ impl RustCord {
                 self.timeout_mark(ui, m);
             }
             ui.vertical(|ui| {
-                ui.set_max_width((ui.available_width() - 24.0).max(100.0));
+                ui.set_max_width(compact_text_room(ui.available_width()));
                 ui.spacing_mut().item_spacing.y = 3.0;
                 self.message_body(ui, m, color, forced, editing, actions);
             });
@@ -8279,6 +8298,24 @@ impl RustCord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_rows_keep_their_text_inside_a_narrow_panel() {
+        // A voice chat panel at its narrowest (300 px, 284 inside the
+        // scrollbar): the time and small avatar leave 194 px. The name takes
+        // what is left once the message keeps 100 px and the 24 px gap.
+        let left = 194.0;
+        let name = super::compact_name_room(left);
+        assert!((name + 100.0 + 24.0 - left).abs() < 0.01, "{name}");
+        // Whatever the badges leave, the text stays inside the row instead of
+        // keeping a 100 px minimum past its edge.
+        for left in [194.0, 90.0, 40.0, 10.0] {
+            let text = super::compact_text_room(left);
+            assert!(text <= left, "{text} is wider than {left}");
+            assert!(text >= 0.0);
+        }
+        assert_eq!(super::compact_text_room(90.0), 66.0);
+    }
 
     #[test]
     fn a_greeting_is_always_the_same_for_a_join() {
