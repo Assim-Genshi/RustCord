@@ -184,7 +184,7 @@ mod port_tests {
     #[test]
     fn new_ports_are_registered_once_and_off_by_default() {
         let entries = builtin();
-        for id in ["CopyUserURLs", "CopyEmojiMarkdown", "VoiceDownload", "AlwaysExpandRoles", "ForceOwnerCrown", "BetterRoleDot", "PlainFolderIcon", "NoServerEmojis", "QuickMention", "NoTypingAnimation"] {
+        for id in ["CopyUserURLs", "CopyEmojiMarkdown", "VoiceDownload", "AlwaysExpandRoles", "ForceOwnerCrown", "BetterRoleDot", "PlainFolderIcon", "NoServerEmojis", "QuickMention", "NoTypingAnimation", "USRBG"] {
             let mut matches = entries.iter().map(|p| p.meta()).filter(|meta| meta.id == id);
             let meta = matches.next().expect("registered");
             assert!(matches.next().is_none());
