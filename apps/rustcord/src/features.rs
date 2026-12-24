@@ -696,6 +696,9 @@ pub struct LocalPrefs {
     /// Server list + channel list width (Discord: 375 by default, dragged
     /// between 264 and 432).
     pub sidebar_width: f32,
+    /// The DM call area's height, once its bottom edge has been dragged
+    /// (#382); None: as tall as it starts.
+    pub dm_call_height: Option<f32>,
     /// How wide a call's text chat is, dragged by its edge (Discord: 480 by
     /// default).
     pub call_chat_width: f32,
@@ -951,7 +954,7 @@ impl LocalPrefs {
 
 impl Default for LocalPrefs {
     fn default() -> Self {
-        Self { call_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, call_chat_width: 480.0, theme_color: None,
+        Self { call_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, call_chat_width: 480.0, dm_call_height: None, theme_color: None,
             spellcheck: true,
             self_mute: false,
             self_deaf: false,
