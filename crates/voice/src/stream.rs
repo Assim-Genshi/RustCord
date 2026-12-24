@@ -132,6 +132,8 @@ struct StreamAudio {
     /// The least that waited behind a frame lately, over how many frames.
     waited: (usize, u8),
     catching_up: bool,
+    /// The capture `pending` is from.
+    epoch: u64,
 }
 impl StreamAudio {
     fn clear(&mut self) {
@@ -183,8 +185,10 @@ impl StreamAudio {
     ) -> Option<[f32; STREAM_AUDIO_FRAME]> {
         let enabled = secure && now.duration_since(self.last_tick) < Duration::from_millis(100);
         self.last_tick = now;
-        if !enabled {
+        // Another source, or another key: what waits from before isn't sent any more.
+        if !enabled || epoch != self.epoch {
             self.clear();
+            self.epoch = epoch;
         }
         // Snapshot the queue length: a busy capture producer cannot starve signaling.
         for _ in 0..source.len().min(source.max_capacity()) {
@@ -445,6 +449,7 @@ fn share_encoder(audio: bool) -> Result<Option<StreamAudio>, &'static str> {
         age: Duration::ZERO,
         waited: (usize::MAX, 0),
         catching_up: false,
+        epoch: 0,
     }))
 }
 
@@ -632,9 +637,10 @@ pub(crate) async fn run_stream(
                 }
                 for packet in outgoing.next_batch(now, rate.target) {
                     let sealed = crypto.seal(&packet.header, &packet.payload)?;
-                    udp_failures.send(socket, &sealed, "Stream UDP send failed")?;
-                    stats.bytes(sealed.len());
-                    sent_video.sent(packet.payload.len());
+                    if udp_failures.send(socket, &sealed, "Stream UDP send failed")? {
+                        stats.bytes(sealed.len());
+                        sent_video.sent(packet.payload.len());
+                    }
                     if rtx_ssrc != 0 {
                         history.remember(packet, now);
                     }
@@ -857,10 +863,11 @@ pub(crate) async fn run_stream(
                     let header = crate::crypto::rtp_header(audio_sequence, audio_timestamp, audio_ssrc);
                     let crypto = encryption.as_mut().ok_or("Missing stream transport key")?;
                     let socket = udp.as_ref().ok_or("Missing stream UDP socket")?;
-                    udp_failures.send(socket, &crypto.seal_soundshare(&header, &data)?, "Stream audio UDP send failed")?;
+                    if udp_failures.send(socket, &crypto.seal_soundshare(&header, &data)?, "Stream audio UDP send failed")? {
+                        sent_audio.captured((now - shared.age).into_std(), audio_timestamp);
+                        sent_audio.sent(data.len());
+                    }
                     audio_sequence = audio_sequence.wrapping_add(1);
-                    sent_audio.captured((now - shared.age).into_std(), audio_timestamp);
-                    sent_audio.sent(data.len());
                 }
                 if secure && announced && video.is_some() && now >= next_clock_report
                     && let Some(crypto) = encryption.as_mut() && let Some(socket) = &udp

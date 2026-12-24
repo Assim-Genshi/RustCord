@@ -884,6 +884,23 @@ fn thread_row(ui: &mut Ui, id: egui::Id, t: &Theme, selected: bool, unread: bool
 /// drawn, so a frame of scrolling has its neighbours ready.
 const CHANNEL_ROW_OVERSCAN: f32 = 120.0;
 
+/// Where a server's list keeps the channel it last showed as open.
+fn selection_key(guild: Id) -> egui::Id {
+    egui::Id::new(("sidebar_selection", guild))
+}
+
+/// The channels that were open when the lists' places were saved: one opened
+/// since then is gone to, instead of the saved place.
+pub fn keep_selections(ctx: &egui::Context, last_channel: &std::collections::HashMap<Option<Id>, Id>) {
+    ctx.data_mut(|d| {
+        for (guild, channel) in last_channel {
+            if let Some(guild) = guild {
+                d.insert_temp(selection_key(*guild), *channel);
+            }
+        }
+    });
+}
+
 // In egui 0.29 a child Ui's automatic ids still depend on how many
 // siblings came before it. Give the actual widgets persistent ids.
 fn sidebar_slot(ui: &mut Ui, id: egui::Id, height: f32, sense: Sense) -> (Rect, Response) {
@@ -2083,9 +2100,12 @@ impl RustCord {
         let Some(pos) = pos else { return };
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         let layer = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("chan_drag_layer")));
-        // The row it's over. Categories move as blocks (header + channels)
-        // and only land next to other categories.
-        let target = if is_cat {
+        // The row it's over (none beside the list, or above or below what of it
+        // shows). Categories move as blocks (header + channels) and only land
+        // next to other categories.
+        let target = if !ui.clip_rect().expand2(vec2(24.0, 0.0)).contains(pos) {
+            None
+        } else if is_cat {
             let mut blocks: Vec<(Rect, Id, bool)> = Vec::new();
             for (r, id, cat) in targets {
                 if *cat {
@@ -2344,8 +2364,9 @@ impl RustCord {
         let base = self.store.base_perms(gid);
         let view = viewport.translate(ui.max_rect().min.to_vec2());
         let selected = self.current_channel.filter(|_| !page_open);
-        let selection_key = egui::Id::new(("sidebar_selection", gid));
+        let selection_key = selection_key(gid);
         let previous = ui.data(|d| d.get_temp::<Id>(selection_key));
+        let mut place_given_up = false;
         if selected.is_none() {
             ui.data_mut(|d| d.remove::<Id>(selection_key));
         }
@@ -2353,6 +2374,20 @@ impl RustCord {
         let (mut above, mut below) = (None::<(Rect, bool)>, None::<(Rect, bool)>);
         let dragging = self.channel_drag.is_some() || self.member_drag.is_some();
         let focused = ui.memory(|m| m.focused());
+        // Tab onto a row out of view brings it into view, and the rows after
+        // it with it.
+        let focus_key = egui::Id::new("sidebar_focus");
+        let focus_moved = focused != ui.data(|d| d.get_temp::<egui::Id>(focus_key));
+        if focus_moved {
+            ui.data_mut(|d| match focused {
+                Some(f) => {
+                    d.insert_temp(focus_key, f);
+                }
+                None => d.remove::<egui::Id>(focus_key),
+            });
+        }
+        // A screen reader hears every row, not only those on screen.
+        let read_out = ui.ctx().accesskit_node_builder(egui::Id::new(("channel_list_empty", gid)), |_| ()).is_some();
         let collect_targets = can_manage && (self.channel_drag.is_some() || ui.input(|i| i.pointer.primary_down()));
         for row in before.iter().chain(extra.iter().map(|(_, row)| row)).chain(after) {
             let (id, parent) = match *row {
@@ -2376,8 +2411,12 @@ impl RustCord {
                 vec2(ui.available_width(), if header { 24.0 } else { super::dense(34.0) }));
             if chosen && previous != selected {
                 ui.data_mut(|d| d.insert_temp(selection_key, id));
-                if !restoring && !dragging && (rect.bottom() <= view.top() || rect.top() >= view.bottom()) {
+                // (The list's saved place wins, unless another channel has been
+                // opened since it was saved.)
+                let opened = previous.is_some();
+                if (!restoring || opened) && !dragging && (rect.bottom() <= view.top() || rect.top() >= view.bottom()) {
                     ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                    place_given_up = restoring;
                 }
             }
             let ChannelLayout { unread, mentions, .. } = layout;
@@ -2404,12 +2443,17 @@ impl RustCord {
             let row_id = || egui::Id::new(("guild_row", gid, id));
             // egui drops focus when a widget disappears for a frame.
             let offscreen = top + layout.height <= view.top() - CHANNEL_ROW_OVERSCAN || top >= view.bottom() + CHANNEL_ROW_OVERSCAN;
-            if offscreen && !focused.is_some_and(|f| {
+            let mut focus_here = false;
+            if let Some(f) = focused.filter(|_| offscreen || focus_moved) {
                 let row_id = row_id();
-                f == row_id || f == row_id.with("status") || f == row_id.with("plus")
-                    || (0..3).any(|i| f == row_id.with(("chan_btn", i)))
-                    || (voice && self.store.voice.get(&id).is_some_and(|users| users.iter().any(|u| f == row_id.with(*u) || f == row_id.with(("avatar", *u)))))
-            }) {
+                let on_row = f == row_id || f == row_id.with("status") || f == row_id.with("plus") || (0..3).any(|i| f == row_id.with(("chan_btn", i)));
+                if on_row && focus_moved && (rect.bottom() <= view.top() || rect.top() >= view.bottom()) {
+                    ui.scroll_to_rect(rect, None);
+                }
+                focus_here = on_row
+                    || (voice && self.store.voice.get(&id).is_some_and(|users| users.iter().any(|u| f == row_id.with(*u) || f == row_id.with(("avatar", *u)) || f == row_id.with(("live", *u)))));
+            }
+            if offscreen && !focus_here && !read_out {
                 ui.add_space(layout.height);
                 continue;
             }
@@ -2505,7 +2549,7 @@ impl RustCord {
                         private: ch.is_some_and(|c| self.store.draws_lock(c) || self.store.is_hidden(c)),
                         no_entry,
                         can_invite: can_invite && !no_entry,
-                        can_edit: can_manage && !no_entry,
+                        can_edit: !no_entry && (can_manage || ch.is_some_and(|c| self.channel_has_integrations(c))),
                         can_chat: channel_kind::is_voice(*kind) && !no_entry && ch.is_some_and(|c| !self.store.is_hidden(c)),
                         users,
                         marks_w: if nsfw_tag { NSFW_TAG_W } else { 0.0 } + if typing.is_some() { TYPING_DOTS_W } else { 0.0 },
@@ -2654,9 +2698,11 @@ impl RustCord {
                         }
                         for uid in in_voice {
                             let y = ui.cursor().top();
-                            if (y + super::dense(32.0) <= view.top() - CHANNEL_ROW_OVERSCAN || y >= view.bottom() + CHANNEL_ROW_OVERSCAN)
-                                && focused != Some(row_id.with(uid))
-                            {
+                            let on_them = focused.is_some_and(|f| f == row_id.with(uid) || f == row_id.with(("live", uid)));
+                            if on_them && focus_moved && (y + super::dense(32.0) <= view.top() || y >= view.bottom()) {
+                                ui.scroll_to_rect(Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), super::dense(32.0))), None);
+                            }
+                            if (y + super::dense(32.0) <= view.top() - CHANNEL_ROW_OVERSCAN || y >= view.bottom() + CHANNEL_ROW_OVERSCAN) && !on_them && !read_out {
                                 ui.add_space(super::dense(32.0));
                                 continue;
                             }
@@ -2720,7 +2766,7 @@ impl RustCord {
                                 right = pill.left() - 4.0;
                                 // A click on it watches the stream, as a double
                                 // click on the row does (#491).
-                                let live = ui.interact(pill, egui::Id::new(("voice_live", id.0, uid.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                let live = ui.interact(pill, row_id.with(("live", uid)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                                 live.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, crate::i18n::tr("Watch Stream")));
                                 if live.on_hover_text(crate::i18n::tr("Watch Stream")).clicked() || vresp.double_clicked() {
                                     watch = Some((uid, *id));
@@ -2759,6 +2805,9 @@ impl RustCord {
                 }
             }
             debug_assert!((ui.cursor().top() - top - layout.height).abs() < 0.1);
+        }
+        if place_given_up {
+            self.channel_scroll_pending = None;
         }
         if !dragging {
             for (target, up) in [(above, true), (below, false)] {

@@ -74,7 +74,7 @@ fn enter_held(ctx: &egui::Context) -> bool {
 }
 
 /// The message box's id, as `composer` makes it.
-fn composer_id(ch: Id) -> egui::Id {
+pub(super) fn composer_id(ch: Id) -> egui::Id {
     egui::Id::new(("composer", ch.0))
 }
 

@@ -79,7 +79,7 @@ mod role_style;
 mod settings_icons;
 mod shortcuts;
 mod brand_icons;
-mod sidebar;
+pub mod sidebar;
 mod slash;
 mod typing_fx;
 pub mod ui_theme;

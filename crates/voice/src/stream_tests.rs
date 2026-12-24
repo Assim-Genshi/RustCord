@@ -536,6 +536,24 @@ fn shared_sound_that_fell_behind_catches_up() {
     assert!(worst < 0.0125, "{worst}");
 }
 
+/// Another application shared: what still waits from the one before isn't heard any more.
+#[test]
+fn sound_of_the_last_source_is_left_behind() {
+    let (send, mut source) = tokio::sync::mpsc::channel(8);
+    let mut audio = share_encoder(true).unwrap().unwrap();
+    let chunk = |epoch: u64, level: f32| crate::screen::AudioChunk { epoch, samples: vec![level; STREAM_AUDIO_FRAME].into() };
+    for _ in 0..3 {
+        send.try_send(chunk(0, 0.25)).unwrap();
+    }
+    assert_eq!(audio.next(&mut source, 0, true, Instant::now()), Some([0.25; STREAM_AUDIO_FRAME]));
+    audio.catching_up = true;
+    send.try_send(chunk(0, 0.25)).unwrap();
+    assert_eq!(audio.next(&mut source, 1, true, Instant::now()), None, "all of it from the last one");
+    assert!(!audio.catching_up);
+    send.try_send(chunk(1, 0.5)).unwrap();
+    assert_eq!(audio.next(&mut source, 1, true, Instant::now()), Some([0.5; STREAM_AUDIO_FRAME]));
+}
+
 #[tokio::test]
 async fn capture_failure_ends_the_stream_with_its_reason() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

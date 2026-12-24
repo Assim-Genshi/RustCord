@@ -11,6 +11,7 @@ use crate::style::{icon, icon_font, medium, Theme};
 use discord::model::Id;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, TextEdit, Ui};
 use rencord::plugins::pin_dms::{self, Group};
+use std::collections::HashSet;
 
 const MAX_NAME: usize = 40;
 
@@ -73,7 +74,8 @@ fn entries(groups: &[Group], list: &[Id], own_order: bool, shown_closed: impl Fn
         out.extend(inside.into_iter().map(Entry::Dm));
     }
     out.push(Entry::DirectMessages);
-    out.extend(list.iter().copied().filter(|c| pin_dms::group_of(groups, *c).is_none()).map(Entry::Dm));
+    let grouped: HashSet<Id> = groups.iter().flat_map(|g| &g.channels).copied().collect();
+    out.extend(list.iter().copied().filter(|c| !grouped.contains(c)).map(Entry::Dm));
     out
 }
 
@@ -99,6 +101,12 @@ impl RustCord {
         let own_order = self.rencord.enabled(pin_dms::ID).is_some_and(|p| pin_dms::own_order(&p.settings));
         let open = self.current_channel.filter(|_| !self.friends_open);
         entries(groups, &list, own_order, |c| Some(c) == open || self.store.mentions(c) > 0)
+    }
+
+    /// The direct messages the list shows, from the top.
+    pub(super) fn dms_shown(&self) -> Vec<Id> {
+        let entries = self.dm_entries(&self.dm_groups().unwrap_or_default());
+        entries.into_iter().filter_map(|e| if let Entry::Dm(id) = e { Some(id) } else { None }).collect()
     }
 
     /// Group `i`'s header. A click opens or closes it, a right-click has its menu.
@@ -183,6 +191,9 @@ impl RustCord {
 
     /// A group's menu and its dialog.
     pub(super) fn pin_dms_ui(&mut self, ctx: &egui::Context) {
+        if self.pin_dms.menu.is_none() && self.pin_dms.dialog.is_none() {
+            return;
+        }
         let Some(mut groups) = self.dm_groups() else {
             self.pin_dms = PinDms::default();
             return;

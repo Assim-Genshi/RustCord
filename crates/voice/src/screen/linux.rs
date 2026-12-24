@@ -932,6 +932,8 @@ async fn capture_target(
                 withheld = !room;
                 if room && let Some(sample) = pipeline.frames.try_pull_sample(gst::ClockTime::ZERO)
                 {
+                    // (Before the encoding, which takes longer for one picture than another.)
+                    let captured = Instant::now();
                     let (data, is_keyframe) = if mode == Mode::Software {
                         let encoder = match &mut software {
                             Some(encoder) => encoder,
@@ -958,7 +960,6 @@ async fn capture_target(
                         )
                     };
                     if !data.is_empty() && (!waiting_keyframe || is_keyframe) {
-                        let captured = Instant::now();
                         let frame = EncodedFrame {
                             data,
                             keyframe: is_keyframe,
