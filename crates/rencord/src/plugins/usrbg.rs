@@ -33,7 +33,14 @@ impl Plugin for Usrbg {
             name: "USRBG",
             description:
                 "Displays user banners from USRBG, allowing anyone to get a banner without Nitro.",
-            authors: &["RustCord", "AutumnVN", "katlyn", "pylix", "TheKodeToad"],
+            authors: &[
+                "RustCord",
+                "AutumnVN",
+                "katlyn",
+                "pylix",
+                "TheKodeToad",
+                "MattiaPARRINELLO",
+            ],
             vencord_equivalent: Some(ID),
             default_enabled: false,
             category: Category::Appearance,
@@ -226,13 +233,17 @@ mod tests {
         assert_eq!(meta.category, Category::Appearance);
         assert_eq!(meta.authors[0], "RustCord");
         assert!(meta.authors.contains(&"AutumnVN"));
+        assert!(meta.authors.contains(&"MattiaPARRINELLO"));
     }
 
     #[test]
     fn settings_match_vencord_defaults() {
         let defs = Usrbg.settings();
         assert_eq!(defs.len(), 2);
-        let nitro = defs.iter().find(|d| d.key == "nitroFirst").expect("nitroFirst");
+        let nitro = defs
+            .iter()
+            .find(|d| d.key == "nitroFirst")
+            .expect("nitroFirst");
         match &nitro.kind {
             SettingKind::Select { default, options } => {
                 assert_eq!(*default, "true");
@@ -242,7 +253,10 @@ mod tests {
             }
             _ => panic!("nitroFirst is a select"),
         }
-        let voice = defs.iter().find(|d| d.key == "voiceBackground").expect("voiceBackground");
+        let voice = defs
+            .iter()
+            .find(|d| d.key == "voiceBackground")
+            .expect("voiceBackground");
         match &voice.kind {
             SettingKind::Bool { default } => assert!(*default),
             _ => panic!("voiceBackground is a bool"),
@@ -253,19 +267,35 @@ mod tests {
         let changed = PluginSettings::new(
             Usrbg.settings(),
             std::collections::BTreeMap::from([
-                ("nitroFirst".to_string(), SettingValue::Text("false".to_string())),
+                (
+                    "nitroFirst".to_string(),
+                    SettingValue::Text("false".to_string()),
+                ),
                 ("voiceBackground".to_string(), SettingValue::Bool(false)),
             ]),
         );
-        assert_eq!(Options::new(&changed), Options { nitro_first: false, voice_background: false });
+        assert_eq!(
+            Options::new(&changed),
+            Options {
+                nitro_first: false,
+                voice_background: false
+            }
+        );
     }
 
     #[test]
     fn parses_the_banner_list_and_builds_only_safe_urls() {
         let data = Data::parse(SAMPLE).expect("valid data");
-        assert_eq!(data.image_url(Id(123)).as_deref(), Some("https://usrbg.is-hardly.online/usrbg/v2/123?abcd"));
+        assert_eq!(
+            data.image_url(Id(123)).as_deref(),
+            Some("https://usrbg.is-hardly.online/usrbg/v2/123?abcd")
+        );
         assert_eq!(data.image_url(Id(456)), None, "an unsafe etag is skipped");
-        assert_eq!(data.image_url(Id(789)), None, "a query separator is skipped");
+        assert_eq!(
+            data.image_url(Id(789)),
+            None,
+            "a query separator is skipped"
+        );
         assert_eq!(data.image_url(Id(1)), None, "unknown users have no banner");
         assert_eq!(data.image_url(Id(0)), None);
         assert!(Data::parse("not json").is_err());
@@ -282,11 +312,23 @@ mod tests {
             "https://usrbg.is-hardly.online/users",
         ] {
             let json = serde_json::json!({ "endpoint": endpoint, "bucket": "usrbg", "prefix": "v2/", "users": {} }).to_string();
-            assert!(Data::parse(&json).is_err(), "endpoint {endpoint} must be rejected");
+            assert!(
+                Data::parse(&json).is_err(),
+                "endpoint {endpoint} must be rejected"
+            );
         }
-        for (bucket, prefix) in [("", "v2/"), ("../usrbg", "v2/"), ("usrbg", "../v2/"), ("usrbg", "/v2/"), ("usrbg", "v2//")] {
+        for (bucket, prefix) in [
+            ("", "v2/"),
+            ("../usrbg", "v2/"),
+            ("usrbg", "../v2/"),
+            ("usrbg", "/v2/"),
+            ("usrbg", "v2//"),
+        ] {
             let json = serde_json::json!({ "endpoint": "https://usrbg.is-hardly.online", "bucket": bucket, "prefix": prefix, "users": {} }).to_string();
-            assert!(Data::parse(&json).is_err(), "path {bucket}/{prefix} must be rejected");
+            assert!(
+                Data::parse(&json).is_err(),
+                "path {bucket}/{prefix} must be rejected"
+            );
         }
     }
 
@@ -297,17 +339,52 @@ mod tests {
         let nitro = Some("https://cdn.discordapp.com/banners/123/a.png?size=600");
 
         let both = Options::default();
-        assert_eq!(both.banner(Id(123), nitro, Some(&data)), None, "Nitro wins by default");
-        assert_eq!(both.banner(Id(123), None, Some(&data)).as_deref(), Some(url));
-        assert_eq!(both.banner(Id(999), None, Some(&data)), None, "no USRBG banner falls back");
+        assert_eq!(
+            both.banner(Id(123), nitro, Some(&data)),
+            None,
+            "Nitro wins by default"
+        );
+        assert_eq!(
+            both.banner(Id(123), None, Some(&data)).as_deref(),
+            Some(url)
+        );
+        assert_eq!(
+            both.banner(Id(999), None, Some(&data)),
+            None,
+            "no USRBG banner falls back"
+        );
         assert_eq!(both.banner(Id(123), None, None), None, "no data falls back");
 
-        let usrbg_first = Options { nitro_first: false, ..Options::default() };
-        assert_eq!(usrbg_first.banner(Id(123), nitro, Some(&data)).as_deref(), Some(url));
-        assert_eq!(usrbg_first.banner(Id(123), nitro, None), None, "Nitro is kept if USRBG is missing");
-        assert_eq!(usrbg_first.banner(Id(999), nitro, Some(&data)), None, "Nitro is kept without a USRBG banner");
+        let usrbg_first = Options {
+            nitro_first: false,
+            ..Options::default()
+        };
+        assert_eq!(
+            usrbg_first.banner(Id(123), nitro, Some(&data)).as_deref(),
+            Some(url)
+        );
+        assert_eq!(
+            usrbg_first.banner(Id(123), nitro, None),
+            None,
+            "Nitro is kept if USRBG is missing"
+        );
+        assert_eq!(
+            usrbg_first.banner(Id(999), nitro, Some(&data)),
+            None,
+            "Nitro is kept without a USRBG banner"
+        );
 
-        assert_eq!(both.voice_background_url(Id(123), Some(&data)).as_deref(), Some(url));
-        assert_eq!(Options { voice_background: false, ..Options::default() }.voice_background_url(Id(123), Some(&data)), None);
+        assert_eq!(
+            both.voice_background_url(Id(123), Some(&data)).as_deref(),
+            Some(url)
+        );
+        assert_eq!(
+            Options {
+                voice_background: false,
+                ..Options::default()
+            }
+            .voice_background_url(Id(123), Some(&data)),
+            None
+        );
     }
 }

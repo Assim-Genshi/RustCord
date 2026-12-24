@@ -9,7 +9,8 @@ with LLVM exceptions) to validate and interpret external plugins.
 ## USRBG (the USRBG plugin)
 
 The USRBG plugin (`crates/rencord/src/plugins/usrbg.rs`) is an independent
-Rust implementation, written from the behaviour of Vencord's
+Rust implementation, ported for RustCord by MattiaPARRINELLO from the behaviour
+of Vencord's
 [USRBG plugin](https://github.com/Vendicated/Vencord/tree/main/src/plugins/usrbg)
 (GPL-3.0, Copyright (c) 2023 Vendicated and contributors; authors AutumnVN,
 katlyn, pylix and TheKodeToad) and the
