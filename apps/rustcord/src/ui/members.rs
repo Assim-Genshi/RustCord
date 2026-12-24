@@ -223,7 +223,7 @@ impl RustCord {
             }
         }
         if let Some((user, at)) = open {
-            self.open_profile(user, Some(gid), at - vec2(352.0, 0.0));
+            self.open_profile(user, Some(gid), self.beside_member_list(at));
         }
         if let Some((user, at)) = menu {
             self.open_member_menu(gid, user, at);

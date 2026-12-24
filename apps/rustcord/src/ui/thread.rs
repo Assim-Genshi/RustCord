@@ -557,7 +557,7 @@ impl RustCord {
             if menu {
                 self.thread_member_menu(guild, id, user, at);
             } else {
-                self.open_profile(user, Some(guild), at - vec2(352.0, 0.0));
+                self.open_profile(user, Some(guild), self.beside_member_list(at));
             }
         }
     }
