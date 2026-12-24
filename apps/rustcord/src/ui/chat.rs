@@ -1314,7 +1314,10 @@ fn menu_separator(ui: &mut Ui, t: &crate::style::Theme) {
     super::ctx_separator(ui, t);
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum UploadAction {
+    /// AnonymiseFileNames: rename this file or keep its name.
+    Anonymise,
     Compress,
     CancelCompression,
     Spoiler,
@@ -1322,7 +1325,9 @@ pub(super) enum UploadAction {
     Remove,
 }
 
-fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::PendingUpload, compression: Option<crate::compress::Control>) -> Option<UploadAction> {
+/// `anonymise`: with AnonymiseFileNames on, whether this file gets a new name
+/// (its button shows it).
+fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::PendingUpload, compression: Option<crate::compress::Control>, anonymise: Option<bool>) -> Option<UploadAction> {
     let (rect, _) = ui.allocate_exact_size(vec2(176.0, 168.0), Sense::hover());
     ui.painter().rect(rect, 8.0, t.bg_secondary, Stroke::new(1.0_f32, t.bg_tertiary));
     let preview = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(160.0, 108.0));
@@ -1359,23 +1364,39 @@ fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::Pendin
         FontId::proportional(12.0),
         t.text_muted,
     );
-    let bar = Rect::from_min_size(pos2(rect.right() - 90.0, rect.top() - 10.0), vec2(96.0, 32.0));
-    ui.painter().rect(bar, 6.0, t.bg_primary, Stroke::new(1.0_f32, t.bg_tertiary));
     let eye = if u.spoiler { icon::EYE_SLASH } else { "\u{E7B3}" };
-    let mut picked = compression.and_then(|c| compression_overlay(ui, t, &u.uri, preview, c));
-    for (i, (action, glyph, label)) in [
+    let actions = [
+        (UploadAction::Anonymise, "\u{E8B9}", if anonymise == Some(true) { "Anonymise file name: on" } else { "Anonymise file name: off" }),
         (UploadAction::Spoiler, eye, "Spoiler Attachment"),
         (UploadAction::Modify, icon::EDIT, "Modify Attachment"),
         (UploadAction::Remove, icon::DELETE, "Remove Attachment"),
-    ].into_iter().enumerate() {
+    ];
+    // (AnonymiseFileNames' button only while it is on.)
+    let actions = &actions[usize::from(anonymise.is_none())..];
+    let width = actions.len() as f32 * 32.0;
+    let bar = Rect::from_min_size(pos2(rect.right() + 6.0 - width, rect.top() - 10.0), vec2(width, 32.0));
+    ui.painter().rect(bar, 6.0, t.bg_primary, Stroke::new(1.0_f32, t.bg_tertiary));
+    let mut picked = compression.and_then(|c| compression_overlay(ui, t, &u.uri, preview, c));
+    for (i, &(action, glyph, label)) in actions.iter().enumerate() {
         let cell = Rect::from_min_size(bar.min + vec2(i as f32 * 32.0, 0.0), vec2(32.0, 32.0));
-        let r = ui.interact(cell, egui::Id::new(("upload_action", &u.uri, i)), Sense::click());
+        let r = ui.interact(cell, egui::Id::new(("upload_action", &u.uri, action as u8)), Sense::click());
         let danger = matches!(action, UploadAction::Remove);
         let color = if r.hovered() {
             ui.painter().rect_filled(cell, 6.0, if danger { t.danger } else { t.bg_hover });
             Color32::WHITE
-        } else if danger { t.danger } else { t.interactive_normal };
+        } else if danger {
+            t.danger
+        } else if matches!(action, UploadAction::Anonymise) && anonymise == Some(true) {
+            // (Renamed: lit up, like a switch that is on.)
+            t.accent
+        } else {
+            t.interactive_normal
+        };
         ui.painter().text(cell.center(), Align2::CENTER_CENTER, glyph, icon_font(16.0), color);
+        if matches!(action, UploadAction::Anonymise) && anonymise == Some(false) {
+            // Keeping its name: the picture struck through.
+            ui.painter().line_segment([cell.center() + vec2(-8.0, 8.0), cell.center() + vec2(8.0, -8.0)], Stroke::new(2.0_f32, color));
+        }
         super::a11y(&r, egui::WidgetType::Button, crate::i18n::tr(label));
         if r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr(label)).clicked() {
             picked = Some(action);
@@ -1416,11 +1437,18 @@ fn compression_overlay(ui: &mut Ui, t: &crate::style::Theme, uri: &str, preview:
 }
 
 impl RustCord {
+    /// AnonymiseFileNames, while it is on: whether files are renamed unless
+    /// their own button says otherwise.
+    fn anonymise_by_default(&self) -> Option<bool> {
+        self.rencord.enabled("AnonymiseFileNames").map(|e| e.settings.bool("anonymiseByDefault"))
+    }
+
     /// The files waiting to go with a channel's next message, as tiles above
     /// its message box (the New Post form of a forum has one too); returns
     /// the tile button clicked.
     pub(super) fn upload_tray(&self, ui: &mut Ui, t: &crate::style::Theme, ch: Id) -> Option<(usize, UploadAction)> {
         let list = self.uploads.get(&ch).filter(|l| !l.is_empty())?;
+        let anonymise = self.anonymise_by_default();
         let mut clicked = None;
         crate::ui::scroll::horizontal().id_salt(("uploads", ch.0)).show(ui, |ui| {
             ui.vertical(|ui| {
@@ -1434,7 +1462,7 @@ impl RustCord {
                             // (Started on a coming frame.)
                             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                         }
-                        if let Some(action) = upload_tile(ui, t, u, compression) {
+                        if let Some(action) = upload_tile(ui, t, u, compression, anonymise.map(|d| u.anonymise.unwrap_or(d))) {
                             clicked = Some((i, action));
                         }
                     }
@@ -1448,8 +1476,10 @@ impl RustCord {
     }
 
     pub(super) fn apply_upload_action(&mut self, ctx: &egui::Context, ch: Id, (i, action): (usize, UploadAction)) {
+        let anonymise = self.anonymise_by_default().unwrap_or(true);
         let Some(u) = self.uploads.get_mut(&ch).and_then(|list| list.get_mut(i)) else { return };
         match action {
+            UploadAction::Anonymise => u.anonymise = Some(!u.anonymise.unwrap_or(anonymise)),
             UploadAction::Compress => self.compress_upload(ch, i),
             UploadAction::CancelCompression => self.cancel_compression(ch, i),
             UploadAction::Remove => self.remove_upload(ch, i),
