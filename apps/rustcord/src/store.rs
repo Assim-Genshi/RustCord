@@ -356,6 +356,29 @@ pub struct FriendSuggestion {
     pub name: Option<String>,
 }
 
+/// What determines a row's place in the list, before sorting. A thread
+/// uses its last message for ordering. An ordinary channel never does.
+#[derive(Clone, Copy, PartialEq)]
+struct RowShape {
+    id: Id,
+    kind: u8,
+    parent: Option<Id>,
+    position: i32,
+    pinned: bool,
+    show_empty: bool,
+    thread_order: Option<Id>,
+}
+
+struct CachedChannel {
+    shape: RowShape,
+    name: Arc<str>,
+}
+
+struct ChannelList {
+    inputs: Vec<CachedChannel>,
+    rows: Rc<[ChannelRow]>,
+}
+
 #[derive(Default)]
 pub struct Store {
     /// The frame being drawn (0: not drawing, as in tests): what is worked
@@ -363,10 +386,7 @@ pub struct Store {
     /// during the frame shows from the next one.)
     pub frame: u64,
     dm_memo: std::cell::RefCell<Option<(u64, Rc<[Id]>)>>,
-    /// Visible rows per guild, with the fingerprint they were built from
-    /// (see `channel_rows_key`), so they are rebuilt only when something
-    /// that shapes them changes.
-    channel_rows_memo: std::cell::RefCell<HashMap<Id, (u64, Rc<[ChannelRow]>)>>,
+    channel_rows_memo: std::cell::RefCell<HashMap<Id, ChannelList>>,
     /// Whether each guild has unread channels this frame, before server mutes.
     unread_memo: std::cell::RefCell<(u64, HashMap<Id, bool>)>,
     pub me: Option<User>,
@@ -1782,23 +1802,24 @@ impl Store {
 
     /// Visible channel rows for a guild's sidebar, in Discord's order.
     ///
-    /// Cached per guild: the rows are only rebuilt when something that
-    /// shapes them changes (the guild's channels or threads, permissions,
-    /// pins, mutes, "Show All Channels" and so on), which `channel_rows_key`
-    /// fingerprints. Callers that only read the rows should use
-    /// [`Self::channel_rows_shared`] instead of copying them out.
+    /// Callers that only read the rows can use [`Self::channel_rows_shared`].
     pub fn channel_rows(&self, gid: Id) -> Vec<ChannelRow> {
         self.channel_rows_shared(gid).to_vec()
     }
 
     /// [`Self::channel_rows`] as a shared slice, no copy of the rows.
     pub fn channel_rows_shared(&self, gid: Id) -> Rc<[ChannelRow]> {
-        let key = self.channel_rows_key(gid);
-        if let Some(rows) = self.channel_rows_memo.borrow().get(&gid).filter(|(k, _)| *k == key).map(|(_, rows)| rows.clone()) {
-            return rows;
+        if let Some(list) = self.channel_rows_memo.borrow().get(&gid) {
+            // Compare borrowed names and unsorted inputs directly. A cache
+            // hit needs no allocation, sorting, or per-channel string hash.
+            let previous = list.inputs.iter().map(|c| (c.shape, std::borrow::Cow::Borrowed(c.name.as_ref())));
+            if self.channel_inputs(gid).eq(previous) {
+                return list.rows.clone();
+            }
         }
-        let rows: Rc<[ChannelRow]> = Rc::from(self.build_channel_rows(gid));
-        self.channel_rows_memo.borrow_mut().insert(gid, (key, rows.clone()));
+        let inputs: Vec<_> = self.channel_inputs(gid).map(|(shape, name)| CachedChannel { shape, name: name.into() }).collect();
+        let rows: Rc<[ChannelRow]> = Self::build_channel_rows(&inputs).into();
+        self.channel_rows_memo.borrow_mut().insert(gid, ChannelList { inputs, rows: rows.clone() });
         rows
     }
 
@@ -1815,132 +1836,104 @@ impl Store {
         Self::channel_label(c).into()
     }
 
-    /// Fingerprint of everything [`Self::build_channel_rows`] reads for a
-    /// guild: its channels and joined threads, and the permissions and
-    /// settings that decide which rows show and where they sit.
-    fn channel_rows_key(&self, gid: Id) -> u64 {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-
-        let mut h = DefaultHasher::new();
-        let Some(g) = self.guilds.get(&gid) else { return h.finish() };
+    /// Filter before comparing. Permission changes matter when they change
+    /// which channels are visible or whether an empty category is shown.
+    fn channel_inputs(&self, gid: Id) -> impl Iterator<Item = (RowShape, std::borrow::Cow<'_, str>)> {
         let hide_muted = self.hide_muted.contains(&gid);
         let opt_in = self.guild_notify.get(&gid).is_some_and(|n| n.flags & GuildNotify::OPT_IN_CHANNELS_ON != 0);
-        (self.show_hidden, self.me_id(), self.base_perms(gid), self.perm_roles(gid), self.viewed_role(gid),
-            self.lurking.contains(&gid), self.my_timeout(gid).is_some()).hash(&mut h);
-        for c in g.channels.iter().filter_map(|id| self.channels.get(id)).filter(|c| channel_kind::is_listed(c.kind)) {
-            let picked = |id| self.channel_flags.get(&id).is_some_and(|f| f & GuildNotify::CHANNEL_OPT_IN != 0);
-            // A new message only reorders threads, never ordinary channels.
-            (c.id, c.guild_id, c.kind, c.parent_id, c.position, c.flags, Self::sidebar_label(c), self.is_pinned_channel(c.id),
-                hide_muted && self.muted_channels.contains(&c.id), !opt_in || picked(c.id) || c.parent_id.is_some_and(picked)).hash(&mut h);
-            c.permission_overwrites.len().hash(&mut h);
-            for o in &c.permission_overwrites {
-                (o.id, o.is_member(), &o.allow, &o.deny).hash(&mut h);
+        let picked = move |id: Id| self.channel_flags.get(&id).is_some_and(|f| f & GuildNotify::CHANNEL_OPT_IN != 0);
+        let base = self.base_perms(gid);
+        let channels = self.guild_channel_ids(gid).filter_map(move |id| {
+            let c = self.channels.get(&id)?;
+            let category = c.kind == channel_kind::GUILD_CATEGORY;
+            if !channel_kind::is_listed(c.kind) || (!self.show_hidden && c.flags & Channel::FLAG_OBFUSCATED != 0)
+                || (hide_muted && self.muted_channels.contains(&id))
+                || (opt_in && !category && !picked(id) && !c.parent_id.is_some_and(picked))
+            {
+                return None;
             }
-        }
-        // Keep iteration order for threads tied on last_message_id, just
-        // like the stable sort in build_channel_rows.
-        for t in self.joined_threads.iter().filter_map(|id| self.channels.get(id)).filter(|t| t.guild_id == Some(gid) && !t.archived()) {
-            (t.id, t.parent_id, t.last_message_id, Self::sidebar_label(t)).hash(&mut h);
-        }
-        h.finish()
+            let perms = if !category && c.permission_overwrites.is_empty() && c.guild_id == Some(gid) {
+                base
+            } else {
+                base.and_then(|b| self.channel_perms_from(c, b))
+            };
+            if !category && !self.show_hidden && perms.is_some_and(|p| p & permissions::VIEW_CHANNEL == 0) {
+                return None;
+            }
+            let manage = permissions::VIEW_CHANNEL | permissions::MANAGE_CHANNELS;
+            let shape = RowShape {
+                id, kind: c.kind, parent: c.parent_id, position: c.position,
+                pinned: !category && self.is_pinned_channel(id),
+                show_empty: category && perms.is_some_and(|p| p & manage == manage),
+                thread_order: None,
+            };
+            Some((shape, Self::sidebar_label(c)))
+        });
+        let threads = self.joined_threads.iter().filter_map(move |id| {
+            let t = self.channels.get(id)?;
+            if t.guild_id != Some(gid) || t.archived() || t.parent_id.is_none() {
+                return None;
+            }
+            let shape = RowShape {
+                id: t.id, kind: t.kind, parent: t.parent_id, position: 0, pinned: false, show_empty: false,
+                thread_order: Some(t.last_message_id.unwrap_or(t.id)),
+            };
+            Some((shape, Self::sidebar_label(t)))
+        });
+        channels.chain(threads)
     }
 
-    fn build_channel_rows(&self, gid: Id) -> Vec<ChannelRow> {
-        let Some(g) = self.guilds.get(&gid) else { return Vec::new() };
-        let chans: Vec<&Channel> = g
-            .channels
-            .iter()
-            .filter_map(|id| self.channels.get(id))
-            // (Discord's list: no server hub, nothing it sent RustCord blanked.)
-            .filter(|c| channel_kind::is_listed(c.kind) && (self.show_hidden || c.flags & Channel::FLAG_OBFUSCATED == 0))
-            .collect();
-        // A channel's row, then the threads of it you're in.
-        let mut threads: HashMap<Id, Vec<&Channel>> = HashMap::new();
-        for t in self.joined_threads.iter().filter_map(|id| self.channels.get(id)).filter(|t| t.guild_id == Some(gid) && !t.archived()) {
-            if let Some(p) = t.parent_id {
-                threads.entry(p).or_default().push(t);
+    fn build_channel_rows(inputs: &[CachedChannel]) -> Vec<ChannelRow> {
+        let (mut pins, mut top, mut cats) = (Vec::new(), Vec::new(), Vec::new());
+        let mut children: HashMap<Id, Vec<&CachedChannel>> = HashMap::new();
+        let mut threads: HashMap<Id, Vec<&CachedChannel>> = HashMap::new();
+        for c in inputs {
+            let s = c.shape;
+            if s.thread_order.is_some() {
+                if let Some(parent) = s.parent {
+                    threads.entry(parent).or_default().push(c);
+                }
+            } else if s.pinned {
+                pins.push(c);
+            } else if s.kind == channel_kind::GUILD_CATEGORY {
+                cats.push(c);
+            } else if let Some(parent) = s.parent {
+                children.entry(parent).or_default().push(c);
+            } else {
+                top.push(c);
             }
         }
         for list in threads.values_mut() {
-            list.sort_by_key(|c| std::cmp::Reverse(c.last_message_id.unwrap_or(c.id)));
+            list.sort_by_key(|t| std::cmp::Reverse(t.shape.thread_order));
         }
-        let row = |c: &Channel| {
-            let name = Self::sidebar_label(c).into();
-            let mut out = vec![ChannelRow::Channel { id: c.id, name, kind: c.kind, parent: c.parent_id }];
-            if let Some(list) = threads.get(&c.id) {
-                out.extend(list.iter().enumerate().map(|(i, t)| ChannelRow::Thread {
-                    id: t.id,
-                    name: Self::sidebar_label(t).into(),
-                    category: c.parent_id,
-                    last: i + 1 == list.len(),
-                }));
-            }
-            out
-        };
-        // "Hide Muted Channels" (server menu).
-        let hide_muted = self.hide_muted.contains(&gid);
-        let chans: Vec<&Channel> = chans.into_iter().filter(|c| !(hide_muted && self.muted_channels.contains(&c.id))).collect();
-        // "Show All Channels" off (Community servers): only the channels you
-        // picked, or whose category you picked.
-        let opt_in = self.guild_notify.get(&gid).is_some_and(|n| n.flags & GuildNotify::OPT_IN_CHANNELS_ON != 0);
-        let picked = |id: Id| self.channel_flags.get(&id).is_some_and(|f| f & GuildNotify::CHANNEL_OPT_IN != 0);
-        let chans: Vec<&Channel> = if opt_in {
-            chans.into_iter().filter(|c| c.kind == channel_kind::GUILD_CATEGORY || picked(c.id) || c.parent_id.is_some_and(picked)).collect()
-        } else {
-            chans
-        };
-        let order = |c: &&Channel| (channel_kind::is_voice(c.kind) as u8, c.position, c.id);
-        // (`can_view`, with the server-wide part worked out once for all of
-        // them; with ShowHiddenChannels on, every channel is listed.)
-        let base = self.base_perms(gid);
-        let can_view = |c: &Channel| self.show_hidden || base.and_then(|b| self.channel_perms_from(c, b)).is_none_or(|p| p & permissions::VIEW_CHANNEL != 0);
-
-        let mut rows = Vec::new();
-        // Pinned to the top: their own section first, out of their category.
-        let pinned = |c: &Channel| c.kind != channel_kind::GUILD_CATEGORY && self.is_pinned_channel(c.id);
-        let mut pins: Vec<&Channel> = chans.iter().copied().filter(|c| pinned(c) && can_view(c)).collect();
-        if !pins.is_empty() {
-            pins.sort_by_key(order);
-            rows.push(ChannelRow::Pinned);
-            // (No category folds them away here.)
-            for mut r in pins.into_iter().flat_map(&row) {
-                if let ChannelRow::Channel { parent: c, .. } | ChannelRow::Thread { category: c, .. } = &mut r {
-                    *c = None;
+        let mut rows = Vec::with_capacity(inputs.len());
+        let append = |rows: &mut Vec<ChannelRow>, mut group: Vec<&CachedChannel>| {
+            group.sort_by_key(|c| (channel_kind::is_voice(c.shape.kind), c.shape.position, c.shape.id));
+            for c in group {
+                let RowShape { id, kind, parent, pinned, .. } = c.shape;
+                // Pinned channels and their threads never fold with a category.
+                let parent = if pinned { None } else { parent };
+                rows.push(ChannelRow::Channel { id, name: c.name.clone(), kind, parent });
+                if let Some(list) = threads.get(&id) {
+                    rows.extend(list.iter().enumerate().map(|(i, t)| ChannelRow::Thread {
+                        id: t.shape.id, name: t.name.clone(), category: parent, last: i + 1 == list.len(),
+                    }));
                 }
-                rows.push(r);
             }
+        };
+        if !pins.is_empty() {
+            rows.push(ChannelRow::Pinned);
+            append(&mut rows, pins);
         }
-        let chans: Vec<&Channel> = chans.into_iter().filter(|c| !pinned(c)).collect();
-        let mut top: Vec<&Channel> = chans
-            .iter()
-            .copied()
-            .filter(|c| c.kind != channel_kind::GUILD_CATEGORY && c.parent_id.is_none() && can_view(c))
-            .collect();
-        top.sort_by_key(order);
-        rows.extend(top.into_iter().flat_map(&row));
-
-        let mut cats: Vec<&Channel> = chans.iter().copied().filter(|c| c.kind == channel_kind::GUILD_CATEGORY).collect();
-        cats.sort_by_key(|c| (c.position, c.id));
-        // Each category's channels, in one pass (not one pass over every
-        // channel per category, each frame).
-        let mut by_parent: HashMap<Id, Vec<&Channel>> = HashMap::new();
-        for c in chans.iter().copied().filter(|c| c.kind != channel_kind::GUILD_CATEGORY) {
-            if let Some(p) = c.parent_id.filter(|_| can_view(c)) {
-                by_parent.entry(p).or_default().push(c);
-            }
-        }
-        // A category with nothing in it you can see is left out, as on
-        // Discord, except for those who can manage its channels: they see an
-        // empty one (a category just made, say).
-        let manages = |c: &Channel| base.and_then(|b| self.channel_perms_from(c, b)).is_some_and(|p| p & (permissions::VIEW_CHANNEL | permissions::MANAGE_CHANNELS) == permissions::VIEW_CHANNEL | permissions::MANAGE_CHANNELS);
+        append(&mut rows, top);
+        cats.sort_by_key(|c| (c.shape.position, c.shape.id));
         for cat in cats {
-            let mut children = by_parent.remove(&cat.id).unwrap_or_default();
-            if children.is_empty() && !manages(cat) {
-                continue;
+            let id = cat.shape.id;
+            let group = children.remove(&id).unwrap_or_default();
+            if !group.is_empty() || cat.shape.show_empty {
+                rows.push(ChannelRow::Category { id, name: cat.name.clone() });
+                append(&mut rows, group);
             }
-            children.sort_by_key(order);
-            rows.push(ChannelRow::Category { id: cat.id, name: Self::sidebar_label(cat).into() });
-            rows.extend(children.into_iter().flat_map(&row));
         }
         rows
     }
