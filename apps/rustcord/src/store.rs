@@ -367,9 +367,8 @@ pub struct Store {
     /// (see `channel_rows_key`), so they are rebuilt only when something
     /// that shapes them changes.
     channel_rows_memo: std::cell::RefCell<HashMap<Id, (u64, Rc<[ChannelRow]>)>>,
-    /// Each guild's unread state for the frame being drawn: (has unread,
-    /// shown unread). Cleared by moving to the next frame.
-    unread_memo: std::cell::RefCell<Option<(u64, HashMap<Id, (bool, bool)>)>>,
+    /// Whether each guild has unread channels this frame, before server mutes.
+    unread_memo: std::cell::RefCell<(u64, HashMap<Id, bool>)>,
     pub me: Option<User>,
     /// Rencord's ShowHiddenChannels is on: channels you can't see stay in
     /// the channel list, locked.
@@ -847,6 +846,8 @@ impl Store {
     pub fn load_ready(&mut self, d: &Value) {
         let reconnect = self.me.is_some();
         self.channel_info_asked.clear();
+        self.channel_rows_memo.get_mut().clear();
+        self.unread_memo.get_mut().1.clear();
         self.me = User::deserialize(&d["user"]).ok();
         self.account_checks = AccountChecks::from_user(&d["user"]);
         self.age = crate::sensitive::Age::from_ready(d);
@@ -1177,6 +1178,7 @@ impl Store {
     }
 
     pub fn remove_guild(&mut self, id: Id) {
+        self.channel_rows_memo.get_mut().remove(&id);
         if let Some(g) = self.guilds.remove(&id) {
             for c in g.channels {
                 self.channels.remove(&c);
@@ -1804,119 +1806,39 @@ impl Store {
     /// guild: its channels and joined threads, and the permissions and
     /// settings that decide which rows show and where they sit.
     fn channel_rows_key(&self, gid: Id) -> u64 {
-        fn mix(h: &mut u64, v: u64) {
-            for b in v.to_le_bytes() {
-                *h = (*h ^ b as u64).wrapping_mul(0x100_0000_01b3);
+        use std::hash::{DefaultHasher, Hash, Hasher};
+
+        // Hash the label RustCord actually falls back to. It can change
+        // with the language or Streamer Mode even when the channel hasn't.
+        fn label(c: &Channel) -> std::borrow::Cow<'_, str> {
+            match c.name.as_deref().filter(|n| !n.is_empty()) {
+                Some(name) => name.into(),
+                None => Store::channel_label(c).into(),
             }
         }
-        fn text(h: &mut u64, s: &str) {
-            mix(h, s.len() as u64);
-            for &b in s.as_bytes() {
-                *h = (*h ^ b as u64).wrapping_mul(0x100_0000_01b3);
-            }
-        }
-        fn opt_id(h: &mut u64, id: Option<Id>) {
-            match id {
-                Some(id) => {
-                    mix(h, 1);
-                    mix(h, id.0);
-                }
-                None => mix(h, 0),
-            }
-        }
-        fn channel(h: &mut u64, c: &Channel) {
-            mix(h, c.id.0);
-            mix(h, c.kind as u64);
-            opt_id(h, c.guild_id);
-            opt_id(h, c.parent_id);
-            mix(h, c.position as i64 as u64);
-            mix(h, c.flags as u64);
-            opt_id(h, c.last_message_id);
-            mix(h, c.archived() as u64);
-            match &c.name {
-                Some(n) => {
-                    mix(h, 1);
-                    text(h, n);
-                }
-                None => mix(h, 0),
-            }
-            mix(h, c.recipients.len() as u64);
-            for u in &c.recipients {
-                mix(h, u.id.0);
-                text(h, &u.username);
-            }
-            mix(h, c.permission_overwrites.len() as u64);
+
+        let mut h = DefaultHasher::new();
+        let Some(g) = self.guilds.get(&gid) else { return h.finish() };
+        let hide_muted = self.hide_muted.contains(&gid);
+        let opt_in = self.guild_notify.get(&gid).is_some_and(|n| n.flags & GuildNotify::OPT_IN_CHANNELS_ON != 0);
+        (self.show_hidden, self.me_id(), self.base_perms(gid), self.perm_roles(gid), self.viewed_role(gid),
+            self.lurking.contains(&gid), self.my_timeout(gid).is_some()).hash(&mut h);
+        for c in g.channels.iter().filter_map(|id| self.channels.get(id)).filter(|c| channel_kind::is_listed(c.kind)) {
+            let picked = |id| self.channel_flags.get(&id).is_some_and(|f| f & GuildNotify::CHANNEL_OPT_IN != 0);
+            // A new message only reorders threads, never ordinary channels.
+            (c.id, c.guild_id, c.kind, c.parent_id, c.position, c.flags, label(c), self.is_pinned_channel(c.id),
+                hide_muted && self.muted_channels.contains(&c.id), !opt_in || picked(c.id) || c.parent_id.is_some_and(picked)).hash(&mut h);
+            c.permission_overwrites.len().hash(&mut h);
             for o in &c.permission_overwrites {
-                mix(h, o.id.0);
-                mix(h, o.is_member() as u64);
-                text(h, &o.allow);
-                text(h, &o.deny);
+                (o.id, o.is_member(), &o.allow, &o.deny).hash(&mut h);
             }
         }
-        let mut h = 0xcbf2_9ce4_8422_2325;
-        mix(&mut h, gid.0);
-        mix(&mut h, self.show_hidden as u64);
-        opt_id(&mut h, self.view_as.filter(|(g, _)| *g == gid).map(|(_, r)| r));
-        mix(&mut h, self.lurking.contains(&gid) as u64);
-        opt_id(&mut h, self.me_id());
-        // A timeout masks permissions but keeps VIEW_CHANNEL, except that it
-        // clears MANAGE_CHANNELS, which decides whether an empty category shows.
-        mix(&mut h, self.my_timeout(gid).is_some() as u64);
-        mix(&mut h, self.hide_muted.contains(&gid) as u64);
-        match self.guild_notify.get(&gid) {
-            Some(n) => {
-                mix(&mut h, 1);
-                mix(&mut h, n.flags);
-            }
-            None => mix(&mut h, 0),
+        // Keep iteration order for threads tied on last_message_id, just
+        // like the stable sort in build_channel_rows.
+        for t in self.joined_threads.iter().filter_map(|id| self.channels.get(id)).filter(|t| t.guild_id == Some(gid) && !t.archived()) {
+            (t.id, t.parent_id, t.last_message_id, label(t)).hash(&mut h);
         }
-        match self.my_roles.get(&gid) {
-            Some(roles) => {
-                mix(&mut h, 1);
-                mix(&mut h, roles.len() as u64);
-                for r in roles {
-                    mix(&mut h, r.0);
-                }
-            }
-            None => mix(&mut h, 0),
-        }
-        let Some(g) = self.guilds.get(&gid) else { return h };
-        opt_id(&mut h, g.guild.owner_id);
-        mix(&mut h, g.guild.roles.len() as u64);
-        for r in &g.guild.roles {
-            mix(&mut h, r.id.0);
-            text(&mut h, &r.permissions);
-        }
-        mix(&mut h, g.channels.len() as u64);
-        for &cid in &g.channels {
-            mix(&mut h, cid.0);
-            match self.channels.get(&cid) {
-                Some(c) => {
-                    mix(&mut h, 1);
-                    channel(&mut h, c);
-                }
-                None => mix(&mut h, 0),
-            }
-            let flags = self.channel_flags.get(&cid).copied().unwrap_or(0);
-            mix(&mut h, flags & (DM_PINNED | GuildNotify::CHANNEL_OPT_IN));
-            mix(&mut h, self.muted_channels.contains(&cid) as u64);
-        }
-        // Joined threads of this guild, in HashSet order: sum their hashes.
-        let mut threads = 0u64;
-        for tid in &self.joined_threads {
-            let Some(t) = self.channels.get(tid) else { continue };
-            if t.guild_id != Some(gid) {
-                continue;
-            }
-            let mut th = 0x9e37_79b9_7f4a_7c15 ^ tid.0;
-            channel(&mut th, t);
-            if let Some(p) = t.parent_id.and_then(|p| self.channels.get(&p)) {
-                channel(&mut th, p);
-            }
-            threads = threads.wrapping_add(th);
-        }
-        mix(&mut h, threads);
-        h
+        h.finish()
     }
 
     fn build_channel_rows(&self, gid: Id) -> Vec<ChannelRow> {
@@ -1929,7 +1851,6 @@ impl Store {
             .filter(|c| channel_kind::is_listed(c.kind) && (self.show_hidden || c.flags & Channel::FLAG_OBFUSCATED == 0))
             .collect();
         // A channel's row, then the threads of it you're in.
-        // (Grouped once: this runs every frame, for every channel.)
         let mut threads: HashMap<Id, Vec<&Channel>> = HashMap::new();
         for t in self.joined_threads.iter().filter_map(|id| self.channels.get(id)).filter(|t| t.guild_id == Some(gid) && !t.archived()) {
             if let Some(p) = t.parent_id {
@@ -2111,7 +2032,8 @@ impl Store {
     }
 
     /// [`is_unread`] with the server's [`base_perms`] already known.
-    fn is_unread_with(&self, c: &Channel, base: Option<u64>) -> bool {
+    pub(crate) fn is_unread_with(&self, c: &Channel, base: Option<u64>) -> bool {
+        let Some(last) = c.last_message_id else { return false };
         if !channel_kind::is_text(c.kind) || self.channel_muted(c.id) {
             return false;
         }
@@ -2120,7 +2042,6 @@ impl Store {
         if channel_kind::is_thread(c.kind) && !self.joined_threads.contains(&c.id) {
             return false;
         }
-        let Some(last) = c.last_message_id else { return false };
         match self.read_states.get(&c.id) {
             Some(rs) => rs.last_read.is_none_or(|r| last > r),
             // No read state at all: Discord treats DMs as read, guild channels
@@ -2152,46 +2073,27 @@ impl Store {
     /// (`u64` frame in [`Self::frame`]), so a server with many channels is
     /// scanned once a frame, not once per call.
     pub fn guild_unread(&self, gid: Id) -> bool {
-        self.guild_unread_cached(gid).1
+        !self.guild_muted(gid) && self.guild_has_unread(gid)
     }
 
     /// Any unread channel in the server, muted server or not: what its "Mark
     /// as Read" clears (the channel list shows them even when it's muted).
     pub fn guild_has_unread(&self, gid: Id) -> bool {
-        self.guild_unread_cached(gid).0
-    }
-
-    /// `(has unread, shown unread)`, kept for the frame being drawn.
-    fn guild_unread_cached(&self, gid: Id) -> (bool, bool) {
-        let hit = if self.frame != 0 {
-            self.unread_memo
-                .borrow()
-                .as_ref()
-                .filter(|(f, _)| *f == self.frame)
-                .and_then(|(_, map)| map.get(&gid).copied())
-        } else {
-            None
-        };
-        if let Some(value) = hit {
-            return value;
+        if self.frame != 0 {
+            let mut memo = self.unread_memo.borrow_mut();
+            if memo.0 != self.frame {
+                memo.0 = self.frame;
+                memo.1.clear();
+            } else if let Some(&has) = memo.1.get(&gid) {
+                return has;
+            }
         }
         let base = self.base_perms(gid);
         let has = self.guild_channel_ids(gid).any(|c| self.channels.get(&c).is_some_and(|c| self.is_unread_with(c, base)));
-        let value = (has, !self.guild_muted(gid) && has);
         if self.frame != 0 {
-            let mut memo = self.unread_memo.borrow_mut();
-            match memo.as_mut().filter(|(f, _)| *f == self.frame) {
-                Some((_, map)) => {
-                    map.insert(gid, value);
-                }
-                None => {
-                    let mut map = HashMap::new();
-                    map.insert(gid, value);
-                    *memo = Some((self.frame, map));
-                }
-            }
+            self.unread_memo.borrow_mut().1.insert(gid, has);
         }
-        value
+        has
     }
 
     /// The servers Rencord's Read All marks as read: every one with something
@@ -4771,6 +4673,58 @@ mod tests {
         let hidden = store.channel_rows_shared(gid);
         assert!(!Rc::ptr_eq(&pinned, &hidden));
         assert_eq!(rows(&store, gid), ["[Pinned Channels]", "staff", "[Admin]"]);
+    }
+
+    #[test]
+    fn channel_rows_cache_tracks_membership_and_thread_order() {
+        let mut store = Store::default();
+        let gid = store.upsert_guild(&json!({"id":"500", "name":"Server", "channels":[]})).unwrap();
+        assert!(store.channel_rows_shared(gid).is_empty());
+        store.upsert_channel(&json!({"id":"10", "guild_id":"500", "type":0, "name":"general"}));
+        let first = store.channel_rows_shared(gid);
+        assert_eq!(first.len(), 1);
+        store.channels.get_mut(&Id(10)).unwrap().last_message_id = Some(Id(99));
+        assert!(Rc::ptr_eq(&first, &store.channel_rows_shared(gid)));
+        for id in [20, 21] {
+            store.upsert_channel(&json!({"id":id.to_string(), "guild_id":"500", "parent_id":"10", "type":11, "name":"thread"}));
+            store.joined_threads.insert(Id(id));
+        }
+        assert!(matches!(store.channel_rows_shared(gid)[1], ChannelRow::Thread { id: Id(21), .. }));
+        store.channels.get_mut(&Id(20)).unwrap().last_message_id = Some(Id(100));
+        assert!(matches!(store.channel_rows_shared(gid)[1], ChannelRow::Thread { id: Id(20), .. }));
+        store.joined_threads.remove(&Id(21));
+        assert_eq!(store.channel_rows_shared(gid).len(), 2);
+        store.channels.get_mut(&Id(10)).unwrap().flags |= Channel::FLAG_OBFUSCATED;
+        assert!(store.channel_rows_shared(gid).is_empty());
+        store.show_hidden = true;
+        assert_eq!(store.channel_rows_shared(gid).len(), 2);
+        store.remove_channel_by_id(Id(10));
+        assert!(store.channel_rows_shared(gid).is_empty());
+    }
+
+    #[test]
+    fn channel_rows_cache_tracks_overwrites_and_category_opt_in() {
+        let mut store = Store::default();
+        store.me = Some(User { id: Id(1), ..Default::default() });
+        let gid = store.upsert_guild(&json!({
+            "id":"500", "name":"Server", "owner_id":"2",
+            "roles":[{"id":"500", "name":"@everyone", "permissions":"1024", "position":0}],
+            "channels":[
+                {"id":"30", "type":4, "name":"Category"},
+                {"id":"10", "type":0, "name":"general", "parent_id":"30",
+                    "permission_overwrites":[{"id":"9", "type":0, "deny":"1024", "allow":"0"}]}
+            ]
+        })).unwrap();
+        store.my_roles.insert(gid, vec![]);
+        assert_eq!(rows(&store, gid), ["[Category]", "general"]);
+        store.my_roles.insert(gid, vec![Id(9)]);
+        assert!(store.channel_rows_shared(gid).is_empty());
+        store.channels.get_mut(&Id(10)).unwrap().permission_overwrites.clear();
+        assert_eq!(rows(&store, gid), ["[Category]", "general"]);
+        store.guild_notify.entry(gid).or_default().flags = GuildNotify::OPT_IN_CHANNELS_ON;
+        assert!(store.channel_rows_shared(gid).is_empty());
+        store.channel_flags.insert(Id(30), GuildNotify::CHANNEL_OPT_IN);
+        assert_eq!(rows(&store, gid), ["[Category]", "general"]);
     }
 
     #[test]
