@@ -414,7 +414,7 @@ impl Plugin for FakeMessage {
             id: ID,
             name: "FakeMessage",
             description: "Fake messages, call logs and incoming-call screens that only you see.",
-            authors: &["RustCord", "Elioflex"],
+            authors: &["RustCord", "Elioflex", "MattiaPARRINELLO"],
             vencord_equivalent: Some("FakeMessage"),
             default_enabled: false,
             category: Category::Chat,
@@ -720,7 +720,9 @@ mod tests {
             assert_eq!(fakes[0].author.username, "cara");
             let call = fakes[0].call.as_ref().unwrap();
             let start = chrono::DateTime::parse_from_rfc3339(&fakes[0].timestamp).unwrap();
-            let end = chrono::DateTime::parse_from_rfc3339(call.ended_timestamp.as_deref().unwrap()).unwrap();
+            let end =
+                chrono::DateTime::parse_from_rfc3339(call.ended_timestamp.as_deref().unwrap())
+                    .unwrap();
             assert_eq!((end - start).num_seconds(), 75);
         }
         {
