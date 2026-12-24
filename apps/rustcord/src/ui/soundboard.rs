@@ -117,7 +117,7 @@ pub struct Soundboard {
     pub mic_apps: MicApps,
     /// The last live application audio state sent to the backend: call gen,
     /// channel, application and volume.
-    mic_app_sent: Option<(u64, Id, Option<String>, f32)>,
+    mic_app_sent: Option<(u64, Id, String, f32)>,
 }
 
 /// MicSoundboard's note for a sound that can't play.
