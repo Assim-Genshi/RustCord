@@ -384,6 +384,18 @@ fn choice_score(name: &str, q: &str) -> Option<u8> {
     Some(score)
 }
 
+/// A plain text option's pick: `text[start..]` is "@query" or "#query" at
+/// the caret; puts `label` and a space there instead, and returns the new
+/// text with where the caret goes (in characters).
+fn replace_free_query(text: &str, start: usize, query: &str, label: &str) -> (String, usize) {
+    let mut chars: Vec<char> = text.chars().collect();
+    let end = (start + 1 + query.chars().count()).min(chars.len());
+    let inserted: Vec<char> = format!("{label} ").chars().collect();
+    let caret = start + inserted.len();
+    chars.splice(start.min(end)..end, inserted);
+    (chars.into_iter().collect(), caret)
+}
+
 /// The list's title over an option's values: "Options", or "Options
 /// matching …" once something is typed.
 fn options_title(typed: &str) -> String {
@@ -958,7 +970,26 @@ impl RustCord {
             *pick = crate::features::CommandPick { field: field.clone(), text: text.clone(), follow: true, ..Default::default() };
         }
         let closed = pick.closed.as_deref() == Some(text.as_str());
-        let sections = if closed { Vec::new() } else { self.command_sections(ch, d, defs) };
+        // A plain text option: "@name" or "#name" being typed at the caret
+        // offers members, roles and channels, as the message box does.
+        let free = if closed {
+            None
+        } else {
+            d.at.and_then(|i| {
+                let opt = &d.options[i];
+                let def = defs.iter().find(|def| name(def) == opt.name)?;
+                if kind(def) != STRING || opt.pick.is_some() {
+                    return None;
+                }
+                let caret = caret(ui, pill_id(ch, &opt.name))?;
+                super::mentions::query_at(&opt.text, caret).filter(|(sigil, _, _)| matches!(sigil, '@' | '#'))
+            })
+        };
+        let sections = if closed {
+            Vec::new()
+        } else {
+            self.command_sections(ch, d, defs, free.as_ref().map(|(sigil, _, query)| (*sigil, query.as_str())))
+        };
         let rows: usize = sections.iter().map(|s| s.rows.len()).sum();
         // (Keys go to the list only while something in it can be picked:
         // under a message or the grey rows, Enter runs the command.)
@@ -1094,20 +1125,37 @@ impl RustCord {
                 d.focus = Some(Some(d.options.len() - 1));
             }
             (row, Some(i)) => {
-                let opt = &mut d.options[i];
-                opt.pick = row.pick();
-                opt.text.clear();
-                opt.error = None;
-                // On to the next pill, or after them.
-                d.focus = Some((i + 1 < d.options.len()).then_some(i + 1));
+                let Some(picked) = row.pick() else { return };
+                if let Some((_, start, query)) = free.as_ref() {
+                    // A plain text option: put "@name" / "#name" in its text,
+                    // in place of what was typed after the sigil.
+                    let opt = &mut d.options[i];
+                    let (text, new_caret) = replace_free_query(&opt.text, *start, query, &picked.label);
+                    opt.text = text;
+                    opt.pick = None;
+                    opt.error = None;
+                    let id = pill_id(ch, &opt.name);
+                    let mut st = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                    st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(new_caret))));
+                    st.store(ui.ctx(), id);
+                    ui.memory_mut(|m| m.request_focus(id));
+                } else {
+                    let opt = &mut d.options[i];
+                    opt.pick = Some(picked);
+                    opt.text.clear();
+                    opt.error = None;
+                    // On to the next pill, or after them.
+                    d.focus = Some((i + 1 < d.options.len()).then_some(i + 1));
+                }
             }
             _ => {}
         }
         *pick = Default::default();
     }
 
-    /// The list's groups for where the caret is.
-    fn command_sections(&mut self, ch: Id, d: &CommandDraft, defs: &[Value]) -> Vec<Section> {
+    /// The list's groups for where the caret is. `free` is the "@name" or
+    /// "#name" being typed in a plain text option, if any.
+    fn command_sections(&mut self, ch: Id, d: &CommandDraft, defs: &[Value], free: Option<(char, &str)>) -> Vec<Section> {
         let Some(i) = d.at else {
             let (req, other) = options_to_add(defs, &d.options, &d.tail);
             let rows = |list: Vec<&Value>| -> Vec<Row> { list.into_iter().map(|def| Row::Option { name: name(def).to_string(), description: def["description"].as_str().unwrap_or("").to_string() }).collect() };
@@ -1146,6 +1194,59 @@ impl RustCord {
             return if rows.is_empty() { Vec::new() } else { vec![Section { title: options_title(&opt.text), rows }] };
         }
         let guild = self.store.channels.get(&ch).and_then(|c| c.guild_id);
+        // A plain text option with no choices or app autocomplete: what's
+        // typed after "@" (members and roles) or "#" (channels) is offered.
+        if k == STRING {
+            let Some((sigil, query)) = free else { return Vec::new() };
+            let q = query.to_lowercase();
+            if sigil == '#' {
+                let channels = self.command_channels(ch);
+                let mut list: Vec<&(Id, String, u8)> = channels.iter().filter(|c| rank(&c.1, &q).is_some()).collect();
+                list.sort_by_key(|c| (rank(&c.1, &q), c.1.to_lowercase()));
+                let rows: Vec<Row> = list.into_iter().take(MAX_ROWS).map(|c| Row::Channel { id: c.0, name: c.1.clone(), kind: c.2 }).collect();
+                return if rows.is_empty() { Vec::new() } else { vec![Section { title: crate::i18n::tr("Channels").to_string(), rows }] };
+            }
+            let mut out = Vec::new();
+            if sigil == '@' {
+                // Members RustCord hasn't met yet: asked for as the typed
+                // user / mentionable options ask.
+                if let Some(g) = guild.filter(|_| !q.is_empty()) {
+                    let key = (g, q.clone());
+                    if self.compose.mention_searched.as_ref() != Some(&key) {
+                        self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: q.clone() });
+                        self.compose.mention_searched = Some(key);
+                    }
+                }
+                let mut members: Vec<(u8, Row)> = self
+                    .mention_pool(ch)
+                    .into_iter()
+                    .filter_map(|(u, nick)| {
+                        let names = [u.username.as_str(), u.global_name.as_deref().unwrap_or(""), nick.as_deref().unwrap_or("")];
+                        let r = names.iter().filter(|n| !n.is_empty()).filter_map(|n| rank(n, &q)).min()?;
+                        let shown = nick.as_deref().filter(|n| !n.is_empty()).map_or_else(|| crate::streamer::name(&u).into_owned(), str::to_string);
+                        Some((r, Row::Member { id: u.id, tag: crate::streamer::tag(&u, crate::streamer::Identifiable::Auto), avatar: u.avatar_url(64), name: shown }))
+                    })
+                    .collect();
+                members.sort_by_key(|(r, _)| *r);
+                let rows: Vec<Row> = members.into_iter().map(|(_, r)| r).take(MAX_ROWS).collect();
+                if !rows.is_empty() {
+                    let title = if q.is_empty() { crate::i18n::tr("Members").to_string() } else { crate::i18n::trf("Members matching @{query}", &[("query", &q)]) };
+                    out.push(Section { title, rows });
+                }
+                let rows: Vec<Row> = guild
+                    .and_then(|g| self.store.guilds.get(&g))
+                    .map(|g| {
+                        let mut roles: Vec<&discord::model::Role> = g.guild.roles.iter().filter(|r| rank(&r.name, &q).is_some()).collect();
+                        roles.sort_by_key(|r| (rank(&r.name, &q), std::cmp::Reverse(r.position)));
+                        roles.into_iter().take(MAX_ROWS).map(|r| Row::Role { id: r.id, name: r.name.clone(), color: r.color }).collect()
+                    })
+                    .unwrap_or_default();
+                if !rows.is_empty() {
+                    out.push(Section { title: crate::i18n::tr("Roles").to_string(), rows });
+                }
+            }
+            return out;
+        }
         let mut out = Vec::new();
         if matches!(k, USER | MENTIONABLE) {
             // Members RustCord hasn't met yet: asked for as Discord's list asks.
@@ -1631,6 +1732,17 @@ mod tests {
         assert_eq!(order("never"), ["Never"]);
         assert_eq!(order("week every"), ["Every week"]);
         assert!(fuzzy("rmv", "role remove") && !fuzzy("vmr", "role remove") && fuzzy("ab", "ab") && !fuzzy("abc", "ab"));
+    }
+
+    #[test]
+    fn a_free_text_pick_replaces_the_typed_sigil_and_word() {
+        assert_eq!(replace_free_query("hello @al", 6, "al", "@Alice"), ("hello @Alice ".into(), 13));
+        assert_eq!(replace_free_query("@a", 0, "a", "#general"), ("#general ".into(), 9));
+        let (text, at) = replace_free_query("see #gen now", 4, "gen", "#general");
+        assert_eq!(text, "see #general  now");
+        assert_eq!(text.chars().nth(at), Some(' '));
+        // A pick in the middle of the text keeps what follows.
+        assert_eq!(replace_free_query("hello @al there", 6, "al", "@Alice"), ("hello @Alice  there".into(), 13));
     }
 
     #[test]
