@@ -366,6 +366,44 @@ pub(crate) fn chosen_audio_apps() -> Option<Vec<String>> {
     None
 }
 
+/// One application's live playback for the MicSoundboard plugin (Linux only). Dropping it
+/// stops the capture.
+pub(crate) struct AppAudioWorker {
+    #[cfg(target_os = "linux")]
+    inner: audio_linux::Worker,
+}
+impl AppAudioWorker {
+    /// Why the capture ended, once it has (and only once).
+    pub(crate) fn result(&mut self) -> Option<Result<(), &'static str>> {
+        #[cfg(target_os = "linux")]
+        return self.inner.result();
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+}
+
+/// Start capturing only the application named `app` (as [`audio_apps`] lists it), streaming
+/// 48 kHz stereo chunks to `send`. Linux only; elsewhere an error.
+pub(crate) fn start_app_audio(
+    app: &str,
+    send: tokio::sync::mpsc::Sender<AudioChunk>,
+    stop: Arc<AtomicBool>,
+    ready: Arc<AtomicBool>,
+    epoch: Arc<AtomicU64>,
+) -> Result<AppAudioWorker, &'static str> {
+    #[cfg(target_os = "linux")]
+    {
+        audio_linux::available()?;
+        let inner = audio_linux::Worker::start_selected(send, stop, ready, epoch, vec![app.to_string()])?;
+        return Ok(AppAudioWorker { inner });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (app, send, stop, ready, epoch);
+        Err("Application audio capture is available on Linux only")
+    }
+}
+
 /// One still of a source, at most `max_width` wide, as RGBA.
 pub(crate) fn thumbnail(id: SourceId, max_width: usize) -> Option<(usize, usize, Vec<u8>)> {
     #[cfg(target_os = "windows")]
