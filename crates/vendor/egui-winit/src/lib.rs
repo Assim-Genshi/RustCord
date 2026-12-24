@@ -96,6 +96,7 @@ pub struct State {
 
     /// track ime state
     has_sent_ime_enabled: bool,
+    ime_draft: ImeDraft,
 
     #[cfg(feature = "accesskit")]
     accesskit: Option<accesskit_winit::Adapter>,
@@ -138,6 +139,7 @@ impl State {
             pointer_touch_id: None,
 
             has_sent_ime_enabled: false,
+            ime_draft: ImeDraft::None,
 
             #[cfg(feature = "accesskit")]
             accesskit: None,
@@ -229,6 +231,12 @@ impl State {
         crate::profile_function!();
 
         self.egui_input.time = Some(self.start_time.elapsed().as_secs_f64());
+
+        clear_emptied_ime_draft(
+            &mut self.egui_input.events,
+            &mut self.has_sent_ime_enabled,
+            &mut self.ime_draft,
+        );
 
         // On Windows, a minimized window will have 0 width and height.
         // See: https://github.com/rust-windowing/winit/issues/208
@@ -332,39 +340,12 @@ impl State {
                 if cfg!(target_os = "linux") {
                     linux_ime_event(&mut self.egui_input.events, &mut self.has_sent_ime_enabled, ime);
                 } else {
-                    // on Mac even Cmd-C is pressed during ime, a `c` is pushed to Preedit.
-                    // So no need to check is_mac_cmd.
-                    //
-                    // How winit produce `Ime::Enabled` and `Ime::Disabled` differs in MacOS
-                    // and Windows.
-                    //
-                    // - On Windows, before and after each Commit will produce an Enable/Disabled
-                    // event.
-                    // - On MacOS, only when user explicit enable/disable ime. No Disabled
-                    // after Commit.
-                    //
-                    // We use input_method_editor_started to manually insert CompositionStart
-                    // between Commits.
-                    match ime {
-                        winit::event::Ime::Enabled => {
-                            self.ime_event_enable();
-                        }
-                        winit::event::Ime::Preedit(text, Some(_cursor)) => {
-                            self.ime_event_enable();
-                            self.egui_input
-                                .events
-                                .push(egui::Event::Ime(egui::ImeEvent::Preedit(text.clone())));
-                        }
-                        winit::event::Ime::Commit(text) => {
-                            self.egui_input
-                                .events
-                                .push(egui::Event::Ime(egui::ImeEvent::Commit(text.clone())));
-                            self.ime_event_disable();
-                        }
-                        winit::event::Ime::Disabled | winit::event::Ime::Preedit(_, None) => {
-                            self.ime_event_disable();
-                        }
-                    };
+                    desktop_ime_event(
+                        &mut self.egui_input.events,
+                        &mut self.has_sent_ime_enabled,
+                        &mut self.ime_draft,
+                        ime,
+                    );
                 }
 
                 EventResponse {
@@ -502,22 +483,6 @@ impl State {
                 }
             }
         }
-    }
-
-    pub fn ime_event_enable(&mut self) {
-        if !self.has_sent_ime_enabled {
-            self.egui_input
-                .events
-                .push(egui::Event::Ime(egui::ImeEvent::Enabled));
-            self.has_sent_ime_enabled = true;
-        }
-    }
-
-    pub fn ime_event_disable(&mut self) {
-        self.egui_input
-            .events
-            .push(egui::Event::Ime(egui::ImeEvent::Disabled));
-        self.has_sent_ime_enabled = false;
     }
 
     pub fn on_mouse_motion(&mut self, delta: (f64, f64)) {
@@ -1909,6 +1874,107 @@ mod profiling_scopes {
     pub(crate) use profile_scope;
 }
 
+/// What the input method's unconfirmed text in the text field is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImeDraft {
+    /// There is none.
+    None,
+    /// It is in the text field.
+    Shown,
+    /// It was emptied, and the text field hasn't been told: a commit may
+    /// still replace it.
+    Emptied,
+}
+
+fn ime_enable(events: &mut Vec<egui::Event>, has_sent_enabled: &mut bool) {
+    if !*has_sent_enabled {
+        events.push(egui::Event::Ime(egui::ImeEvent::Enabled));
+        *has_sent_enabled = true;
+    }
+}
+
+fn ime_disable(events: &mut Vec<egui::Event>, has_sent_enabled: &mut bool) {
+    events.push(egui::Event::Ime(egui::ImeEvent::Disabled));
+    *has_sent_enabled = false;
+}
+
+/// Takes unconfirmed text that was emptied, not confirmed, out of the text
+/// field. (Disabled alone leaves it there as if it had been typed.)
+fn clear_emptied_ime_draft(
+    events: &mut Vec<egui::Event>,
+    has_sent_enabled: &mut bool,
+    draft: &mut ImeDraft,
+) {
+    if *draft == ImeDraft::Emptied {
+        events.push(egui::Event::Ime(egui::ImeEvent::Preedit(String::new())));
+        ime_disable(events, has_sent_enabled);
+        *draft = ImeDraft::None;
+    }
+}
+
+/// Windows and macOS.
+fn desktop_ime_event(
+    events: &mut Vec<egui::Event>,
+    has_sent_enabled: &mut bool,
+    draft: &mut ImeDraft,
+    ime: &winit::event::Ime,
+) {
+    use egui::{Event, ImeEvent};
+    use winit::event::Ime;
+
+    // winit sends the same empty preedit when Backspace or Escape empties the
+    // unconfirmed text and right before it commits. Which of the two it was
+    // shows in the next event, or in there being none before the next frame
+    // (winit sends the commit straight after it).
+    // Clearing in both cases could leave a confirmed word in twice, if a click
+    // had moved the caret away from the unconfirmed text.
+    if *draft == ImeDraft::Emptied {
+        match ime {
+            Ime::Preedit(text, None) if text.is_empty() => return,
+            Ime::Commit(text) if !text.is_empty() => ime_disable(events, has_sent_enabled),
+            _ => clear_emptied_ime_draft(events, has_sent_enabled, draft),
+        }
+    }
+
+    // on Mac even Cmd-C is pressed during ime, a `c` is pushed to Preedit.
+    // So no need to check is_mac_cmd.
+    //
+    // How winit produce `Ime::Enabled` and `Ime::Disabled` differs in MacOS
+    // and Windows.
+    //
+    // - On Windows, before and after each Commit will produce an Enable/Disabled
+    // event.
+    // - On MacOS, only when user explicit enable/disable ime. No Disabled
+    // after Commit.
+    //
+    // We use has_sent_enabled to manually insert CompositionStart
+    // between Commits.
+    match ime {
+        Ime::Enabled => ime_enable(events, has_sent_enabled),
+        Ime::Preedit(text, Some(_cursor)) => {
+            ime_enable(events, has_sent_enabled);
+            events.push(Event::Ime(ImeEvent::Preedit(text.clone())));
+            *draft = if text.is_empty() {
+                ImeDraft::None
+            } else {
+                ImeDraft::Shown
+            };
+        }
+        Ime::Preedit(text, None) if text.is_empty() && *draft == ImeDraft::Shown => {
+            *draft = ImeDraft::Emptied;
+        }
+        Ime::Commit(text) => {
+            events.push(Event::Ime(ImeEvent::Commit(text.clone())));
+            ime_disable(events, has_sent_enabled);
+            *draft = ImeDraft::None;
+        }
+        Ime::Disabled | Ime::Preedit(_, None) => {
+            ime_disable(events, has_sent_enabled);
+            *draft = ImeDraft::None;
+        }
+    }
+}
+
 // Linux enables the input method for the whole focus session. Forwarding
 // that immediately would suppress navigation and Backspace (egui#5008).
 fn linux_ime_event(events: &mut Vec<egui::Event>, active: &mut bool, ime: &winit::event::Ime) {
@@ -2011,7 +2077,7 @@ mod accesskit_focus_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::linux_ime_event;
+    use super::{clear_emptied_ime_draft, desktop_ime_event, linux_ime_event, ImeDraft};
     use egui::{Event, ImeEvent};
     use winit::event::Ime;
 
@@ -2232,5 +2298,131 @@ mod tests {
             }],
         );
         assert_eq!(text, "é não peça àğİşçãê你");
+    }
+
+    /// A focused text field on Windows or macOS. Each call to `frame` is one
+    /// frame with the input method's events since the last one.
+    struct Desktop {
+        ctx: egui::Context,
+        text: String,
+        enabled: bool,
+        draft: ImeDraft,
+    }
+
+    impl Desktop {
+        fn new() -> Self {
+            let mut field = Self {
+                ctx: egui::Context::default(),
+                text: String::new(),
+                enabled: false,
+                draft: ImeDraft::None,
+            };
+            field.run(vec![]);
+            field
+        }
+
+        fn run(&mut self, events: Vec<Event>) {
+            let raw = egui::RawInput { focused: true, events, ..Default::default() };
+            let _ = self.ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let id = egui::Id::new("desktop_ime_test");
+                    ui.add(egui::TextEdit::singleline(&mut self.text).id(id)).request_focus();
+                });
+            });
+        }
+
+        fn frame(&mut self, ime: &[Ime]) -> Vec<Event> {
+            let mut events = Vec::new();
+            for ime in ime {
+                desktop_ime_event(&mut events, &mut self.enabled, &mut self.draft, ime);
+            }
+            // As take_egui_input does.
+            clear_emptied_ime_draft(&mut events, &mut self.enabled, &mut self.draft);
+            self.run(events.clone());
+            events
+        }
+    }
+
+    fn preedit(text: &str) -> Ime {
+        Ime::Preedit(text.into(), Some((text.len(), text.len())))
+    }
+
+    fn emptied() -> Ime {
+        Ime::Preedit(String::new(), None)
+    }
+
+    #[test]
+    fn backspace_on_the_last_unconfirmed_character_deletes_it() {
+        // Everything winit can send on Windows (with and without the first
+        // message, together or a frame apart), then macOS.
+        let ends: [&[&[Ime]]; 4] = [
+            &[&[emptied(), emptied(), Ime::Commit(String::new()), Ime::Disabled]],
+            &[&[emptied()], &[emptied(), Ime::Commit(String::new()), Ime::Disabled]],
+            &[&[emptied(), Ime::Commit(String::new()), Ime::Disabled]],
+            &[&[emptied()]],
+        ];
+        for end in ends {
+            let mut field = Desktop::new();
+            field.run(vec![Event::Text("ab".into())]);
+            field.frame(&[Ime::Enabled, preedit("か")]);
+            field.frame(&[preedit("あ")]);
+            assert_eq!(field.text, "abあ");
+            for frame in end {
+                field.frame(frame);
+            }
+            assert_eq!(field.text, "ab", "{end:?}");
+            // The next word composes as usual.
+            field.frame(&[Ime::Enabled, preedit("い")]);
+            assert_eq!(field.text, "abい");
+            field.frame(&[emptied(), Ime::Commit("胃".into()), Ime::Disabled]);
+            assert_eq!(field.text, "ab胃");
+        }
+    }
+
+    #[test]
+    fn confirming_sends_the_same_events_as_before() {
+        let mut field = Desktop::new();
+        field.frame(&[Ime::Enabled, preedit("あい")]);
+        let events = field.frame(&[emptied(), Ime::Commit("愛".into()), Ime::Disabled]);
+        assert_eq!(field.text, "愛");
+        assert_eq!(
+            events,
+            [
+                Event::Ime(ImeEvent::Disabled),
+                Event::Ime(ImeEvent::Commit("愛".into())),
+                Event::Ime(ImeEvent::Disabled),
+                Event::Ime(ImeEvent::Disabled),
+            ]
+        );
+        // Confirming one word by typing the next (one message on Windows).
+        field.frame(&[Ime::Enabled, preedit("か")]);
+        field.frame(&[emptied(), Ime::Commit("可".into()), preedit("き")]);
+        assert_eq!(field.text, "愛可き");
+        field.frame(&[emptied(), Ime::Commit("木".into())]);
+        assert_eq!(field.text, "愛可木");
+    }
+
+    #[test]
+    fn an_empty_preedit_with_nothing_unconfirmed_leaves_the_text_alone() {
+        let mut field = Desktop::new();
+        field.run(vec![Event::Text("abc".into())]);
+        let all = egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        field.run(vec![all]);
+        assert_eq!(field.frame(&[emptied()]), [Event::Ime(ImeEvent::Disabled)]);
+        assert_eq!(field.text, "abc");
+    }
+
+    #[test]
+    fn switching_the_input_method_off_keeps_the_unconfirmed_text() {
+        let mut field = Desktop::new();
+        field.frame(&[Ime::Enabled, preedit("あ")]);
+        field.frame(&[Ime::Disabled]);
+        assert_eq!(field.text, "あ");
     }
 }
