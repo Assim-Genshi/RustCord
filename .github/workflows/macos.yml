@@ -12,18 +12,25 @@ on:
     branches: [main, macos]
     tags: ["v*"]
     paths-ignore: &no-app-code
-      # Nothing here ends up in RustCord. (A version tag always builds.)
+      # Nothing here ends up in RustCord for macOS. (A version tag always builds.)
       - "*.md"
+      - "apps/setup/i18n/**"
+      - "apps/setup/src/**"
       - "bucket/**"
+      - "build-installer.cmd"
       - "docs/**"
+      - "packaging/linux/**"
+      - "packaging/windows-arm64.*"
       - "packaging/winget/**"
       - "server/**"
       - "trailer/**"
       - "website/**"
       - ".github/ISSUE_TEMPLATE/**"
       - ".github/*.*"
+      - ".github/workflows/linux.yml"
       - ".github/workflows/package-managers.yml"
       - ".github/workflows/website.yml"
+      - ".github/workflows/windows.yml"
   pull_request:
     paths-ignore: *no-app-code
   workflow_dispatch:
@@ -75,8 +82,12 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      # The compiled dependencies, kept between runs. Only main saves them: GitHub keeps
+      # 10 GB for the whole repository, and copies from pull requests and version tags,
+      # which no other run can use, mostly pushed main's out before one could use them.
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: ${{ matrix.target }}
 
       - name: Build
@@ -100,6 +111,10 @@ jobs:
     # builds the same code: once is enough.
     if: ${{ github.event_name != 'push' || github.ref_type == 'tag' || !startsWith(github.event.head_commit.message, 'RustCord 0.') }}
     runs-on: ${{ inputs.apple-silicon && 'macos-15' || 'macos-15-intel' }}
+    env:
+      # Without debug information the tests build faster and their cache is smaller. A
+      # failed test still says its file and line.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -108,6 +123,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Test
         run: cargo test --locked -p discord -p nowplaying -p nowplaying-mac-helper -p rencord -p voice -p rustcord -p egui-winit
