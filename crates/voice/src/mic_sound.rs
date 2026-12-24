@@ -409,7 +409,7 @@ mod tests {
     #[test]
     fn live_audio_mixes_with_sounds_and_clamps() {
         let (mut send, mut play) = channel();
-        assert!(send.push_live(&[0.7; 960]));
+        assert_eq!(send.push_live(&[0.7; 960]), 960);
         assert!(send.play(sound(&[0.6; 960])));
         let mut frame = [0.1; 960];
         assert!(play.mix(&mut frame));
