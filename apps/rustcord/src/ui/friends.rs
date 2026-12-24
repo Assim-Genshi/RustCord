@@ -167,6 +167,7 @@ enum FriendAct {
     Ignore(bool),
     Block(bool),
     CopyId,
+    CopyUrl,
 }
 
 enum FriendAction {
@@ -763,6 +764,7 @@ impl RustCord {
             FriendAct::Block(on) => self.set_blocked(user, on),
             // (Copied without a toast, as on Discord.)
             FriendAct::CopyId => ctx.copy_text(user.to_string()),
+            FriendAct::CopyUrl => ctx.copy_text(rencord::plugins::copy_user_urls::profile_url(user)),
         }
     }
 
@@ -808,6 +810,9 @@ impl RustCord {
         rows.push(red(if blocked { "Unblock" } else { "Block" }, FriendAct::Block(!blocked)));
         rows.push(Row::Sep);
         rows.push(item(Some(icon::ID), "Copy User ID", FriendAct::CopyId));
+        if self.rencord.enabled(rencord::plugins::copy_user_urls::ID).is_some() {
+            rows.push(item(Some(icon::LINK), "Copy User URL", FriendAct::CopyUrl));
+        }
         rows
     }
 

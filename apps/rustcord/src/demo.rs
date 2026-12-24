@@ -1722,7 +1722,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     dispatch(&em, "SOUNDBOARD_SOUNDS", guild_sounds(guild));
                 }
             }
-            Command::VoiceConnect { .. } | Command::VoiceDisconnect | Command::VoiceMoved(_) | Command::VoiceSelfState { .. } | Command::VoiceSuppress(_) | Command::Camera(_) | Command::SpotifyPoll { .. } | Command::SoundCloud { .. } | Command::VoiceUserVolume { .. } | Command::VoiceBitrate(_) | Command::GatewaySend(_) | Command::RpcUser(_) | Command::RpcActivities(_) | Command::DetectedGame(_) | Command::FetchDetectables(_) | Command::PresenceSettings(_) => {}
+            Command::VoiceConnect { .. } | Command::VoiceDisconnect | Command::VoiceMoved(_) | Command::VoiceSelfState { .. } | Command::VoiceSuppress(_) | Command::Camera(_) | Command::SpotifyPoll { .. } | Command::HideActivities | Command::SoundCloud { .. } | Command::VoiceUserVolume { .. } | Command::VoiceBitrate(_) | Command::GatewaySend(_) | Command::RpcUser(_) | Command::RpcActivities(_) | Command::DetectedGame(_) | Command::FetchDetectables(_) | Command::PresenceSettings(_) => {}
             Command::VoiceState { .. } => em.emit(Event::Error("Voice needs a real account (this is the demo).".into())),
             // Who reacted (the reaction tooltip).
             Command::Api { tag, .. } if tag.starts_with("remove-attachment:") => {
@@ -1876,6 +1876,33 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                 let fail = crate::diagnostics::dev_var("RUSTCORD_DEV_ONBOARDING").is_ok_and(|v| v == "fail") && !FAILED.swap(true, std::sync::atomic::Ordering::Relaxed);
                 em.emit(Event::Api { tag, result: if fail { Err("Network error".into()) } else { Ok(onboarding_prompts()) } });
+            }
+            // Server Settings → Roles, and dragging one to a new place.
+            Command::Api { tag, method, path, body, .. } if path == format!("/guilds/{G_RUST}/roles") && method != reqwest::Method::POST => {
+                static ROLES_NOW: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+                let roles = ROLES_NOW.lock().map(|mut now| {
+                    let roles = now.get_or_insert_with(|| roles_json(G_RUST));
+                    for moved in body.iter().flat_map(|b| b.as_array()).flatten() {
+                        for role in roles.as_array_mut().into_iter().flatten().filter(|r| r["id"] == moved["id"]) {
+                            role["position"] = moved["position"].clone();
+                        }
+                    }
+                    roles.clone()
+                });
+                sleep(Duration::from_millis(300)).await;
+                em.emit(Event::Api { tag, result: roles.map_err(|e| e.to_string()) });
+            }
+            Command::Api { tag, path, .. } if path == format!("/guilds/{G_RUST}/roles/member-counts") => {
+                em.emit(Event::Api { tag, result: Ok(json!({ "17": 1, "18": 1, "19": 1, "40": 1 })) });
+            }
+            // #general's Integrations page: two webhooks and a followed channel.
+            Command::Api { tag, path, body: None, .. } if path == format!("/channels/{C_GENERAL}/webhooks") => {
+                let hook = |id: &str, name: &str| json!({ "id": id, "type": 1, "name": name, "avatar": null, "channel_id": C_GENERAL.to_string(), "guild_id": G_RUST.to_string(), "token": "demo", "user": user(ME) });
+                em.emit(Event::Api { tag, result: Ok(json!([
+                    hook("1440000000000000001", "Captain Hook"), hook("1445000000000000001", "Crab Reports"),
+                    { "id": "1450000000000000001", "type": 2, "name": "Rust News", "avatar": null, "channel_id": C_GENERAL.to_string(), "guild_id": G_RUST.to_string(), "user": user(ME),
+                      "source_guild": { "id": "1300000000000000001", "name": "Rust News", "icon": null }, "source_channel": { "id": "1300000000000000002", "name": "announcements" } },
+                ])) });
             }
             Command::Api { tag, path, .. } if path == format!("/guilds/{G_ONBOARD}/roles/member-counts") => {
                 em.emit(Event::Api { tag, result: Ok(json!({ G_ONBOARD.to_string(): 48_213, "86": 1_234, "87": 87 })) });

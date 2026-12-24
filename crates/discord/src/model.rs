@@ -843,6 +843,16 @@ impl UserProfile {
             .map(|e| e.sku_id.unwrap_or(e.id))
             .filter(|id| id.0 != 0)
     }
+
+    /// The frame around the profile card (the server's own, or the usual one).
+    pub fn profile_frame(&self) -> Option<Id> {
+        const FRAME: u32 = 3;
+        [&self.guild_member_profile, &self.user_profile]
+            .into_iter()
+            .find_map(|p| p.as_ref()?.collectibles.as_ref()?.iter().find(|c| c.kind == FRAME))
+            .map(|c| c.sku_id)
+            .filter(|id| id.0 != 0)
+    }
 }
 
 impl User {
@@ -1745,8 +1755,100 @@ pub struct Message {
     /// The thread started from this message (flag 32): the store keeps it
     /// with the other channels (same id as the message).
     pub thread: Option<Box<Channel>>,
+    /// What a system message is about, for the types whose sentence needs
+    /// more than names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_subscription_data: Option<Box<RoleSubscription>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub purchase_notification: Option<Box<PurchaseNotification>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guild_space_data: Option<Box<SpaceNews>>,
     #[serde(skip)]
     pub meta: LocalMeta,
+}
+
+impl Message {
+    /// A thread's first message is an empty one that points at the message
+    /// the thread was started from.
+    pub const THREAD_STARTER: u8 = 21;
+
+    /// Put the message a thread was started from in the place of the empty
+    /// one that points at it: Discord shows its author, time and contents.
+    pub fn show_thread_starter(&mut self) {
+        if self.kind != Self::THREAD_STARTER {
+            return;
+        }
+        let Some(original) = self.referenced_message.take() else { return };
+        self.author = original.author;
+        self.member = original.member;
+        self.timestamp = original.timestamp;
+        self.edited_timestamp = original.edited_timestamp;
+        self.content = original.content;
+        self.attachments = original.attachments;
+        self.embeds = original.embeds;
+        self.mentions = original.mentions;
+        self.mention_roles = original.mention_roles;
+        self.sticker_items = original.sticker_items;
+        self.components = original.components;
+        self.message_snapshots = original.message_snapshots;
+        self.poll = original.poll;
+    }
+}
+
+/// A server subscription taken or renewed (message type 25).
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct RoleSubscription {
+    pub tier_name: String,
+    pub total_months_subscribed: u32,
+    pub is_renewal: bool,
+}
+
+/// Something bought in a server's shop (message type 44).
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct PurchaseNotification {
+    pub guild_product_purchase: Option<ProductPurchase>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ProductPurchase {
+    pub product_name: String,
+}
+
+/// News from a server's hub (message type 69): its game leaderboard, or the
+/// music its members play most.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct SpaceNews {
+    pub leaderboard: Option<LeaderboardNews>,
+    pub music: Option<MusicNews>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct LeaderboardNews {
+    /// 1 the week was won, 2 a new week began, 3 someone took the lead.
+    pub event: u8,
+    /// What it counts: 1 time played (ms), 2 days, 3 different games.
+    pub stat: u8,
+    pub user_id: Option<Id>,
+    /// Whoever led before.
+    pub secondary_user_id: Option<Id>,
+    pub value: f64,
+    /// The time played (ms), when `value` counts something else.
+    pub secondary_value: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct MusicNews {
+    /// 1 a new top song, 2 a new top artist, 3 a new top listener.
+    pub event: u8,
+    pub track_title: Option<String>,
+    pub artist_name: Option<String>,
+    pub user_id: Option<Id>,
 }
 
 /// A game a message mentions (`<@$id>`): its name and icon.

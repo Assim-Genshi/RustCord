@@ -3,6 +3,7 @@
 use super::button::{Button, Look, Size};
 use super::{format_timestamp, format_unix, human_size, paint_avatar, short_time};
 use super::chat_placeholder::Placeholder;
+use super::system_lines;
 use crate::app::{ContextMenu, EditState, RustCord};
 use crate::dates::{Format, Relative, Shown};
 use crate::emoji::twemoji_url;
@@ -252,7 +253,18 @@ fn code_fill() -> Color32 {
 /// Discord's system messages (joins, pins, boosts, thread and poll notices):
 /// an icon in the avatar gutter, one muted line with the time after it.
 fn is_system(m: &Message) -> bool {
-    !matches!(m.kind, 0 | 19 | 20 | 23 | 24) && (matches!(m.kind, 18 | 46 | FRIEND_REQUEST_ACCEPTED) || system_text(m, m.display_name()).is_some())
+    match m.kind {
+        0 | 19 | 20 | 23 | 24 => false,
+        // Always a notice, whatever its text holds (a name, a count, a time).
+        1..=12 | 14..=18 | 22 | 27..=32 | 36..=39 | 46 | 52..=54 | FRIEND_REQUEST_ACCEPTED => true,
+        // A thread's first message shows the one it was started from.
+        Message::THREAD_STARTER => m.content.is_empty() && m.attachments.is_empty() && m.embeds.is_empty() && m.sticker_items.is_empty() && m.components.is_empty() && m.poll.is_none(),
+        25 => m.role_subscription_data.is_some(),
+        44 => m.purchase_notification.is_some(),
+        69 => m.guild_space_data.is_some(),
+        33 | 34 | 49 => m.application.is_some(),
+        _ => m.content.is_empty() && m.embeds.is_empty() && m.attachments.is_empty() && m.components.is_empty(),
+    }
 }
 
 /// Discord's FRIEND_REQUEST_ACCEPTED message (type 67), the first thing in a
@@ -288,7 +300,7 @@ fn system_icon(ui: &Ui, t: &crate::style::Theme, kind: u8, rect: Rect) {
     let green = Color32::from_rgb(0x23, 0xa5, 0x5a);
     match kind {
         // Joined / added: Discord's green arrow.
-        1 | 7 => {
+        1 | 7 | 12 | 33 | 49 | 52 => {
             let s = Stroke::new(2.0_f32, green);
             p.line_segment([c - vec2(7.0, 0.0), c + vec2(7.0, 0.0)], s);
             p.line_segment([c + vec2(2.0, -5.0), c + vec2(7.0, 0.0)], s);
@@ -300,7 +312,7 @@ fn system_icon(ui: &Ui, t: &crate::style::Theme, kind: u8, rect: Rect) {
             p.text(c, Align2::CENTER_CENTER, icon::PHONE_CALL, icon_font(18.0), color);
         }
         // Removed / left: the red one, pointing back.
-        2 => {
+        2 | 34 | 53 | 54 => {
             let s = Stroke::new(2.0_f32, t.danger);
             p.line_segment([c - vec2(7.0, 0.0), c + vec2(7.0, 0.0)], s);
             p.line_segment([c + vec2(-2.0, -5.0), c - vec2(7.0, 0.0)], s);
@@ -311,6 +323,22 @@ fn system_icon(ui: &Ui, t: &crate::style::Theme, kind: u8, rect: Rect) {
         }
         6 => {
             p.text(c, Align2::CENTER_CENTER, icon::PIN, icon_font(16.0), t.text_muted);
+        }
+        27..=31 => {
+            p.text(c, Align2::CENTER_CENTER, icon::STAGE, icon_font(18.0), t.text_muted);
+        }
+        36..=39 => {
+            p.text(c, Align2::CENTER_CENTER, icon::SHIELD, icon_font(16.0), t.text_muted);
+        }
+        25 | 32 => {
+            p.text(c, Align2::CENTER_CENTER, icon::CROWN, icon_font(16.0), t.text_muted);
+        }
+        44 => {
+            p.text(c, Align2::CENTER_CENTER, icon::SHOP, icon_font(16.0), t.text_muted);
+        }
+        // News from the server hub (its game leaderboard, its music).
+        69 => {
+            p.text(c, Align2::CENTER_CENTER, icon::CROWN, icon_font(16.0), Color32::from_rgb(0xf0, 0xb2, 0x32));
         }
         8..=11 => {
             p.text(c, Align2::CENTER_CENTER, icon::NITRO, icon_font(16.0), Color32::from_rgb(0xff, 0x73, 0xfa));
@@ -827,29 +855,6 @@ pub(super) fn reply_placeholder(r: &Message) -> Option<&'static str> {
 }
 
 /// `who` is the author as the channel names them (server or friend nickname).
-fn system_text(m: &Message, who: &str) -> Option<String> {
-    Some(match m.kind {
-        0 | 19 | 20 | 23 => return None,
-        1 => crate::i18n::trf("{who} added someone to the group.", &[("who", &who)]),
-        2 => crate::i18n::trf("{who} removed someone from the group.", &[("who", &who)]),
-        3 => crate::i18n::trf("{who} started a call.", &[("who", &who)]),
-        4 => crate::i18n::trf("{who} changed the channel name.", &[("who", &who)]),
-        5 => crate::i18n::trf("{who} changed the channel icon.", &[("who", &who)]),
-        6 => crate::i18n::trf("{who} pinned a message to this channel.", &[("who", &who)]),
-        7 => crate::i18n::trf("{who} joined the server. Say hi! 👋", &[("who", &who)]),
-        8..=11 => crate::i18n::trf("{who} boosted the server! 🚀", &[("who", &who)]),
-        18 | 46 | FRIEND_REQUEST_ACCEPTED => return None,
-        _ => {
-            if m.content.is_empty() {
-                note_unknown_kind(m.kind);
-                crate::i18n::trf("{who} did something RustCord can't display yet.", &[("who", &who)])
-            } else {
-                return None;
-            }
-        }
-    })
-}
-
 /// Notes in the log, once each, which of Discord's message types RustCord
 /// can't draw yet (the number says what to add).
 fn note_unknown_kind(kind: u8) {
@@ -1037,10 +1042,10 @@ fn is_gif_attachment(a: &Attachment) -> bool {
 /// the background; the row draws them once there). Not GIFs, which play
 /// from their own file, nor spoilers, nor what the content filters cover
 /// (`mask`, `valid`: see `crate::sensitive`).
-fn decode_ahead(ctx: &egui::Context, m: &Message, max_w: f32, mask: u8, valid: i64) {
+fn decode_ahead(ctx: &egui::Context, m: &Message, max_w: f32, mask: u8, valid: i64, no_mosaic: bool) {
     // In a mosaic, each picture at the size that covers its cell.
     let visual: Vec<&Attachment> = m.attachments.iter().filter(|a| is_visual(a)).collect();
-    let cells = if visual.len() >= 2 {
+    let cells = if visual.len() >= 2 && !no_mosaic {
         let sizes: Vec<(f32, f32)> = visual.iter().map(|a| (a.width.unwrap_or(550) as f32, a.height.unwrap_or(350) as f32)).collect();
         visual.iter().map(|a| a.id).zip(mosaic(&sizes, max_w).0.into_iter().zip(sizes)).collect()
     } else {
@@ -2266,7 +2271,10 @@ impl RustCord {
                         .iter()
                         .filter(|m| self.picked_msgs.1.contains(&m.id))
                         .map(|m| {
-                            let mut text = if m.content.is_empty() { system_text(m, &self.author_name(m)).unwrap_or_default() } else { m.content.clone() };
+                            let mut text = match self.system_line(m) {
+                                Some(line) => system_lines::spoken(&line, &self.author_name(m)),
+                                None => m.content.clone(),
+                            };
                             for a in &m.attachments {
                                 if !text.is_empty() {
                                     text.push('\n');
@@ -3394,7 +3402,7 @@ impl RustCord {
                         if y + h < near.top() || y > near.bottom() {
                             if let (Some(band), Some(w)) = (&ahead, picture_w) {
                                 if y + h > band.start && y < band.end {
-                                    decode_ahead(ui.ctx(), m, w, self.sensitive_mask(m), self.store.age.scan_version);
+                                    decode_ahead(ui.ctx(), m, w, self.sensitive_mask(m), self.store.age.scan_version, self.rencord.enabled(rencord::plugins::no_mosaic::ID).is_some());
                                 }
                             }
                             if gone_look.is_some() {
@@ -3815,13 +3823,14 @@ impl RustCord {
         let can_delete = live && (mine || self.can_manage_messages(ch)) && !matches!(m.kind, 1..=5 | 21);
         // Not with the keyboard in charge, nor while this message's emoji
         // picker or menu is open (Discord's isExpanded).
-        let expanded = ui.input(|i| i.modifiers.shift)
+        let all_buttons = self.rencord.enabled(rencord::plugins::show_all_message_buttons::ID).is_some();
+        let expanded = (ui.input(|i| i.modifiers.shift) || all_buttons)
             && !self.msg_focus.keyboard
             && !self.context_menu.is_some_and(|c| c.msg == id)
             && !self.emoji_picker.as_ref().is_some_and(|p| matches!(p.target, PickerTarget::React { msg, .. } if msg == id));
         let quick = self.quick_reactions(3);
         // Plugins' buttons (Vencord's message popover buttons) come first.
-        let plugin_buttons: Vec<(usize, rencord::MessageAction)> = if live { self.rencord.message_actions(m).into_iter().filter(|(_, a)| a.hover_bar.is_some()).collect() } else { Vec::new() };
+        let plugin_buttons: Vec<(usize, rencord::MessageAction)> = if live { self.rencord.message_actions(m).into_iter().filter(|(_, a)| a.hover_bar.is_some() && (a.hover_bar != Some(rencord::ActionIcon::Mention) || self.store.channels.get(&ch).is_some_and(|c| self.store.can_send(c)))).collect() } else { Vec::new() };
         let mut tools: Vec<Tool> = plugin_buttons.iter().map(|(plugin, action)| Tool::Plugin(*plugin, action)).collect();
         if live {
             if expanded {
@@ -3861,7 +3870,12 @@ impl RustCord {
                 tools.push(Tool::ViewThread);
             }
         }
-        tools.push(if expanded && can_delete { Tool::Delete } else { Tool::More });
+        if expanded && can_delete {
+            tools.push(Tool::Delete);
+            if all_buttons { tools.push(Tool::More); }
+        } else {
+            tools.push(Tool::More);
+        }
 
         // Discord's hover bar: 28 px buttons (a 20 px icon, 2 px padding) in
         // a 2 px padded, 1 px bordered popover 25 px above the message.
@@ -4325,7 +4339,7 @@ impl RustCord {
         self.picture_w.set(self.picture_w.get().max(max_w));
         // Two or more pictures and videos: Discord's mosaic, before the rest.
         let visual: Vec<&Attachment> = attachments.iter().filter(|a| is_visual(a)).collect();
-        let mosaic = visual.len() >= 2;
+        let mosaic = visual.len() >= 2 && self.rencord.enabled(rencord::plugins::no_mosaic::ID).is_none();
         if mosaic {
             self.mosaic_ui(ui, &visual, mask, max_w, &open, actions);
         }
@@ -4714,14 +4728,25 @@ impl RustCord {
         }
     }
 
-    /// A system message's line ("X started a call.") and the author's name in it.
-    fn system_line(&self, m: &Message) -> Option<(String, String)> {
-        if matches!(m.kind, 0 | 19 | 20 | 23) {
+    /// A system message's line ("X started a call."), with
+    /// [`system_lines::WHO`] where the author's name goes.
+    fn system_line(&self, m: &Message) -> Option<String> {
+        if !is_system(m) || matches!(m.kind, 18 | 46 | FRIEND_REQUEST_ACCEPTED) {
             return None;
         }
-        let who = self.author_name(m);
-        let line = system_text(m, &who)?;
-        Some((if m.kind == 3 { call_text(m, &who, self.store.me_id()).0 } else { line }, who))
+        if m.kind == 3 {
+            return Some(call_text(m, &system_lines::WHO.to_string(), self.store.me_id()).0);
+        }
+        let guild = self.guild_of(m);
+        let place = system_lines::Place {
+            server: guild.and_then(|g| self.store.guilds.get(&g)).map_or("", |g| g.guild.name.as_str()),
+            channel: self.store.channels.get(&m.channel_id).map(|c| c.kind),
+            name_of: &|id| self.user_name(m, id),
+        };
+        system_lines::line(m, &place).or_else(|| {
+            note_unknown_kind(m.kind);
+            Some(crate::i18n::trf("{who} did something RustCord can't display yet.", &[("who", &system_lines::WHO)]))
+        })
     }
 
     /// The message header's name, and with Rencord's ShowMeYourName
@@ -4800,18 +4825,35 @@ impl RustCord {
     /// Role Colours → "Show role colours next to names"), after Rencord's
     /// StaffTag crown.
     fn role_dot(&self, ui: &mut Ui, m: &Message) {
-        if self.rencord.enabled(rencord::plugins::staff_tag::ID).is_some() {
-            if let Some((tag, color)) = self.staff_tag(self.guild_of(m), Some(m.channel_id), m.author.id, self.author_role_ids(m)) {
-                ui.add(Label::new(RichText::new(icon::CROWN).font(icon_font(14.0)).color(color)).selectable(false)).on_hover_text(tag);
+        if let Some((tag, color)) = self.staff_tag(self.guild_of(m), Some(m.channel_id), m.author.id, self.author_role_ids(m)) {
+            ui.add(Label::new(RichText::new(icon::CROWN).font(icon_font(14.0)).color(color)).selectable(false)).on_hover_text(tag);
+        }
+        if let Some(plugin) = self.rencord.enabled(rencord::plugins::message_latency::ID) {
+            if let Some(ms) = rencord::plugins::message_latency::delay(m, self.store.me_id(), &plugin.settings) {
+                let label = if plugin.settings.bool("showMillis") { format!("{ms} ms") } else { format!("{:.1} s", ms as f64 / 1000.0) };
+                ui.label(RichText::new(label).size(11.0).color(self.theme.text_muted))
+                    .on_hover_text(crate::i18n::tr("How long this message took to reach Discord"));
             }
         }
-        if super::ROLE_COLORS.load(std::sync::atomic::Ordering::Relaxed) != 1 {
+        if !self.role_colours_shown(1) {
             return;
         }
+        let plugin = self.rencord.enabled(rencord::plugins::better_role_dot::ID);
         if let Some(c) = self.store.role_color(self.guild_of(m), self.author_role_ids(m)) {
-            let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+            let (r, hit) = ui.allocate_exact_size(vec2(10.0, 10.0), if plugin.is_some() { Sense::click() } else { Sense::hover() });
             ui.painter().circle_filled(r.center(), 5.0, Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
+            if plugin.is_some() && hit.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Copy role colour")).clicked() {
+                ui.ctx().copy_text(rencord::plugins::better_role_dot::hex_colour(c));
+            }
         }
+    }
+
+    /// Whether role colours show this way: 0 in names, 1 as dots beside them.
+    /// It's the Role Colours setting's choice, or both with Rencord's
+    /// BetterRoleDot set so (unless they're off).
+    fn role_colours_shown(&self, way: u8) -> bool {
+        let mode = super::ROLE_COLORS.load(std::sync::atomic::Ordering::Relaxed);
+        mode == way || (mode <= 1 && self.rencord.enabled(rencord::plugins::better_role_dot::ID).is_some_and(|p| p.settings.bool("bothStyles")))
     }
 
     pub(super) fn name_color(&self, m: &Message) -> Color32 {
@@ -4823,7 +4865,7 @@ impl RustCord {
     /// The author's role colour, unless they have none or role colours are
     /// switched off (the forum cards' "Author:" keeps its own colour then).
     pub(super) fn role_name_color(&self, m: &Message) -> Option<Color32> {
-        if super::ROLE_COLORS.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+        if !self.role_colours_shown(0) {
             return None;
         }
         self.store.role_color(self.guild_of(m), self.author_role_ids(m)).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8))
@@ -4832,7 +4874,7 @@ impl RustCord {
     /// The author's gradient or holographic role colours, when their colour
     /// role has them (see `role_style`); None where [`Self::role_name_color`] is.
     pub(super) fn name_gradient(&self, m: &Message) -> Option<super::role_style::RoleGradient> {
-        if super::ROLE_COLORS.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+        if !self.role_colours_shown(0) {
             return None;
         }
         // (Borrowed: this runs for every name every frame.)
@@ -5614,11 +5656,14 @@ impl RustCord {
                 self.rich_system_message(ui, m, actions);
             } else if m.kind == 6 {
                 self.pin_notice(ui, m, actions);
-            } else if let Some((sys, who)) = self.system_line(m) {
+            } else if let Some(sys) = self.system_line(m) {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    match sys.strip_prefix(&who) {
-                        Some(rest) => {
+                    match sys.split_once(system_lines::WHO) {
+                        Some((start, rest)) => {
+                            if !start.is_empty() {
+                                ui.label(RichText::new(start).size(text_px()).color(t.text_muted));
+                            }
                             // The name opens their profile, as in a normal message
                             // ("X joined the server", "X boosted…", "X started a call").
                             let name = self
@@ -5649,7 +5694,7 @@ impl RustCord {
                 if m.kind == 7 {
                     self.greet_button(ui, m, actions);
                 }
-            } else if !m.content.is_empty() && (fake.as_ref().is_some_and(|f| f.text.is_some()) || !link_only_media(m)) {
+            } else if !m.content.is_empty() && (fake.as_ref().is_some_and(|f| f.text.is_some()) || !link_only_media(m) || self.rencord.enabled(rencord::plugins::image_link::ID).is_some()) {
                 // "(edited)" goes at the end of the text, when it ends in a line of text.
                 self.edited_suffix.set(m.edited_timestamp.is_some());
                 let fake_text = fake.as_mut().and_then(|f| f.text.take());
@@ -5688,16 +5733,10 @@ impl RustCord {
                                 self.invite_cards(ui, m, &keys, actions);
                             }
                             self.attachments_ui(ui, &s.attachments, self.sensitive_mask(m), (m.channel_id, m.id), actions);
-                            let origin = m
-                                .message_reference
-                                .as_ref()
-                                .and_then(|r| r.channel_id)
-                                .and_then(|c| self.store.channels.get(&c))
-                                .map(|c| format!("#{} • ", Store::channel_label(c)))
-                                .unwrap_or_default();
                             // Discord's: the time today, "Yesterday at …", a weekday within the week.
                             let when = crate::dates::cached_iso(&s.timestamp, Shown::Relative(Relative::Recent));
-                            ui.label(RichText::new(format!("{origin}{when}")).size(12.0).color(t.text_muted));
+                            let here = self.store.channels.get(&m.channel_id).and_then(|c| c.guild_id);
+                            super::forward_source::show(ui, t, &self.store, m.message_reference.as_ref(), here, &when);
                         });
                     });
                     let r = inner.response.rect;
@@ -6721,8 +6760,16 @@ impl RustCord {
             }
         }
         // Shift + Enter is a new line (egui's `consume_key` ignores an extra
-        // Shift, so it has to be ruled out here).
-        let send = focused && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::Enter));
+        // Shift, so it has to be ruled out here). With "Send with Ctrl + Enter"
+        // on, only Ctrl (Cmd) + Enter sends and a plain Enter is a new line.
+        let send = focused
+            && ui.input_mut(|i| {
+                if self.prefs.ctrl_enter_send {
+                    !i.modifiers.shift && i.consume_key(Modifiers::COMMAND, Key::Enter)
+                } else {
+                    !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::Enter)
+                }
+            });
         // Appearance → Chat Box → "Show send message button".
         let mut send_clicked = false;
         // (With the right-click menu open, Escape just closes the menu.)
@@ -7295,10 +7342,11 @@ impl RustCord {
             // The dots bounce only while the window animates (focused, and
             // without Reduced Motion): in the background they stand still and
             // the window stays idle.
-            let animate = super::animating();
+            let still = self.rencord.enabled(rencord::plugins::no_typing_animation::ID).is_some();
+            let animate = super::animating() && !still;
             let now = if animate { ui.input(|i| i.time) as f32 } else { 0.0 };
             for k in 0..3 {
-                let phase = ((now * 2.4 - k as f32 * 0.35).rem_euclid(1.4) / 1.4 * std::f32::consts::TAU).sin().max(0.0);
+                let phase = if still { 0.0 } else { ((now * 2.4 - k as f32 * 0.35).rem_euclid(1.4) / 1.4 * std::f32::consts::TAU).sin().max(0.0) };
                 let c = pos2(band.left() + 16.0 + 4.0 + k as f32 * 6.0, band.center().y - phase * 2.0);
                 p.circle_filled(c, 2.0, t.text_normal.gamma_multiply(0.5 + 0.5 * phase));
             }
@@ -8294,6 +8342,7 @@ fn filter_ime_enter(events: &mut Vec<egui::Event>, mut composing: bool) -> bool 
 fn plugin_icon(icon: Option<rencord::ActionIcon>) -> &'static str {
     match icon {
         Some(rencord::ActionIcon::Translate) => icon::LANGUAGE,
+        Some(rencord::ActionIcon::Mention) => icon::USER,
         None => icon::PLUGIN,
     }
 }
