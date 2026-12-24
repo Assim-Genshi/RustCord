@@ -3706,6 +3706,7 @@ impl RustCord {
             self.voice_ui.changed();
         }
         note(ui, t, "Your camera is sent end-to-end encrypted, like your voice.");
+        note(ui, t, crate::voice_call::STAGE_NOT_ENCRYPTED);
     }
 
     /// The Push-to-Talk shortcut: its key, and a button that records the
@@ -4276,6 +4277,7 @@ impl RustCord {
 
         section(ui, t, 5, "Advanced");
         note(ui, t, "Voice and video calls are end-to-end encrypted (DAVE).");
+        note(ui, t, crate::voice_call::STAGE_NOT_ENCRYPTED);
         if let Some(v) = toggle_row(
             ui,
             t,

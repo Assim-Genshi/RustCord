@@ -104,6 +104,8 @@ pub(crate) struct Credentials {
     pub server: u64,
     /// DAVE MLS group ID: always the voice channel ID.
     pub channel: u64,
+    /// The channel is a Stage, the one kind Discord may run without DAVE.
+    pub stage: bool,
     pub session: Zeroizing<String>,
     pub token: Zeroizing<String>,
 }
@@ -116,8 +118,10 @@ pub(crate) enum Status {
     Securing,
     /// Joined and secured, but alone: nobody to share media keys with yet.
     WaitingForPeer,
-    /// DAVE is ready; audio flows both ways.
-    Ready,
+    /// Audio flows both ways. `encrypted`: end-to-end (DAVE); only a Stage can lack it.
+    Ready {
+        encrypted: bool,
+    },
     /// First decoded remote audio of this call.
     RemoteAudio,
     Speaking {
@@ -404,8 +408,10 @@ fn invalid_commit_welcome(id: u16) -> Value {
 
 fn websocket_config() -> WebSocketConfig {
     WebSocketConfig::default()
-        .max_message_size(Some(MAX_SIGNAL))
-        .max_frame_size(Some(MAX_SIGNAL))
+        // A Stage's audience of thousands can arrive as one participant list; DAVE payloads
+        // keep their own `MAX_SIGNAL` check.
+        .max_message_size(Some(MAX_SIGNAL * 16))
+        .max_frame_size(Some(MAX_SIGNAL * 16))
         .write_buffer_size(0)
         .max_write_buffer_size(MAX_SIGNAL * 2)
 }
@@ -734,6 +740,19 @@ fn opus_encoder() -> Result<Encoder, &'static str> {
 /// A gap between media ticks from which the call starts over instead of catching up.
 const STALL: Duration = Duration::from_millis(300);
 
+/// Joining again negotiates DAVE from the start, so the call never mixes both kinds of
+/// media. (The app rejoins by itself on a reason it doesn't know as permanent.)
+const STAGE_UPGRADE: &str = "Discord turned on end-to-end encryption for this Stage; rejoin the call";
+
+/// Someone's audio source. A Stage's audience can outnumber the decoders, so there one
+/// that isn't talking makes room.
+fn announce(mixer: &mut crate::mixer::Mixer, user: u64, ssrc: u32, stage: bool) -> Result<(), &'static str> {
+    if stage {
+        mixer.make_room(user);
+    }
+    mixer.announce(user, ssrc)
+}
+
 /// One datagram from the voice server: authenticate, decrypt (transport, then DAVE) and
 /// queue its Opus for the speaker it belongs to. Anything else is dropped.
 fn receive_audio(
@@ -762,7 +781,7 @@ fn receive_audio(
     if !dave.ready || !dave.contains(user) || deafened {
         return None;
     }
-    let opus = dave.session.decrypt(user, davey::MediaType::AUDIO, &rtp.payload).ok()?;
+    let opus = dave.decrypt(user, davey::MediaType::AUDIO, &rtp.payload)?;
     crate::health::count(&crate::health::PACKETS);
     mixer.push(rtp.ssrc, rtp.sequence, opus);
     None
@@ -835,7 +854,7 @@ pub(crate) async fn run(
     .await?;
     // Only voice-scoped credentials go to this validated endpoint; no account Authorization header.
     json_send(&mut ws, identify(&credentials)).await?;
-    let mut dave = Dave::with_identity(credentials.user, None, credentials.channel, identity)?;
+    let mut dave = Dave::with_identity(credentials.user, None, credentials.channel, identity)?.for_stage(credentials.stage);
     let mut encryption: Option<Encryption> = None;
     // The roster message normally follows the session key within milliseconds; only after
     // this grace does a sole member conclude nobody else is in the call.
@@ -885,6 +904,8 @@ pub(crate) async fn run(
     let mut health = crate::health::Reporter::default();
     let mut signal_window = Instant::now();
     let mut signal_count = 0u16;
+    // Joining a Stage can announce its whole audience, several messages a person.
+    let signal_limit = if credentials.stage { 16_384 } else { 256 };
     let mut capture_pacer = crate::capture::CapturePacer::default();
     let mut capture_at = Instant::now();
     let mut capture_enabled = false;
@@ -920,7 +941,7 @@ pub(crate) async fn run(
             json_send(&mut ws, resume(&credentials, seq_ack)).await?;
         }
         // The rest of a picture encrypted before an encryption change is never sent.
-        if !video_announced || !dave.ready || dave.transitioning() || !dave.session.is_ready() {
+        if !video_announced || !dave.can_send() {
             outgoing.clear();
             history.clear();
             outgoing_keyframe = false;
@@ -984,7 +1005,7 @@ pub(crate) async fn run(
                     continue;
                 };
                 let Some(source) = video.as_mut() else { continue };
-                let secure = video_announced && dave.ready && dave.session.is_ready() && !dave.transitioning() && encryption.is_some() && !discovering && !resuming && source.ready.load(Atomic::Acquire);
+                let secure = video_announced && dave.can_send() && encryption.is_some() && !discovering && !resuming && source.ready.load(Atomic::Acquire);
                 if !secure || frame.data.len() > 2 * 1024 * 1024 {
                     source.stats.dropped(1);
                     awaiting_keyframe = true;
@@ -996,7 +1017,7 @@ pub(crate) async fn run(
                     continue;
                 }
                 let normalized = crate::video_sps::normalize(&frame.data)?;
-                let encrypted = dave.session.encrypt(davey::MediaType::VIDEO, davey::Codec::H264, &normalized).map_err(|_| "DAVE H264 encryption failed")?;
+                let encrypted = dave.encrypt_h264(&normalized)?;
                 let packets = crate::video::packetize(&encrypted, &mut video_sequence, frame.timestamp, video_ssrc)?;
                 outgoing.queue(packets, Instant::now());
                 outgoing_keyframe = frame.keyframe;
@@ -1095,7 +1116,7 @@ pub(crate) async fn run(
                 if enabled && !ready_announced {
                     deadline = None;
                     ready_announced = true;
-                    emit(Status::Ready);
+                    emit(Status::Ready { encrypted: !dave.transport_only() });
                 }
                 // ---- other people's cameras ----
                 if enabled != cameras_enabled {
@@ -1191,7 +1212,7 @@ pub(crate) async fn run(
                         json_send(&mut ws, json!({"op":12,"d":{"audio_ssrc":ssrc,"video_ssrc":0,"rtx_ssrc":0,"streams":[]}})).await?;
                     }
                 }
-                let video_secure = enabled && video_ssrc != 0 && dave.session.is_ready() && !dave.transitioning();
+                let video_secure = enabled && video_ssrc != 0 && dave.can_send();
                 if let Some(source) = &mut video {
                     if video_secure && let Some(target) = rate.tick(now) {
                         source.bitrate.store(target, Atomic::Release);
@@ -1275,7 +1296,7 @@ pub(crate) async fn run(
                             }
                             soft_clip.apply(&mut stereo);
                             let length = encoder.encode_float(&stereo, &mut encoded).map_err(|_| "Opus encoding failed")?;
-                            dave.session.encrypt_opus(&encoded[..length]).map_err(|_| "DAVE audio encryption failed")?.into_owned()
+                            dave.encrypt_opus(&encoded[..length])?
                         }
                         _ => {
                             silence -= 1;
@@ -1395,7 +1416,7 @@ pub(crate) async fn run(
                     signal_count = 0;
                 }
                 signal_count += 1;
-                if signal_count > 256 {
+                if signal_count > signal_limit {
                     return Err("Voice signaling exceeded the bounded processing rate");
                 }
                 match event {
@@ -1470,8 +1491,15 @@ pub(crate) async fn run(
                                 if encryption.is_some() || udp.is_none() || discovering {
                                     return Err("Unexpected voice session description");
                                 }
-                                if data["mode"].as_str() != Some(MODE) || data["dave_protocol_version"].as_u64() != Some(1) {
-                                    return Err("Required DAVE version 1 encryption was not negotiated");
+                                if data["mode"].as_str() != Some(MODE) {
+                                    return Err("Required voice transport encryption is unavailable");
+                                }
+                                match data["dave_protocol_version"].as_u64() {
+                                    Some(1) => {}
+                                    // Only here, as the connection starts, and only for a Stage: a
+                                    // later change to version 0 (opcodes 21 and 24) is refused.
+                                    Some(0) => dave.enter_transport_only()?,
+                                    _ => return Err("Required DAVE version 1 encryption was not negotiated"),
                                 }
                                 let values = data["secret_key"].take();
                                 let values = values.as_array().ok_or("Missing voice transport key")?;
@@ -1486,7 +1514,9 @@ pub(crate) async fn run(
                                 secured_at = Some(Instant::now());
                                 // Register the audio SSRC without sending media.
                                 json_send(&mut ws, speaking(false, ssrc)).await?;
-                                send(&mut ws, Message::Binary(dave.key_package()?.into())).await?;
+                                if !dave.transport_only() {
+                                    send(&mut ws, Message::Binary(dave.key_package()?.into())).await?;
+                                }
                                 emit(Status::Securing);
                             }
                             // Speaking: maps another user's SSRC.
@@ -1494,13 +1524,13 @@ pub(crate) async fn run(
                                 let user = id(data, "user_id")?;
                                 if user != credentials.user && dave.contains(user) {
                                     let value = u32::try_from(number(data, "ssrc")?).map_err(|_| "Invalid voice SSRC")?;
-                                    mixer.announce(user, value)?;
+                                    announce(&mut mixer, user, value, credentials.stage)?;
                                 }
                             }
                             // Clients Connect
                             11 => {
                                 let ids = data["user_ids"].as_array().ok_or("Missing voice participants")?;
-                                if ids.len() > MAX_PARTICIPANTS {
+                                if ids.len() > MAX_PARTICIPANTS && !credentials.stage {
                                     return Err("Voice channel exceeds the participant limit");
                                 }
                                 let ids = ids.iter().map(|v| v.as_str().and_then(|v| v.parse::<u64>().ok()).filter(|v| *v != 0).ok_or("Malformed voice participant")).collect::<Result<Vec<_>, _>>()?;
@@ -1559,6 +1589,9 @@ pub(crate) async fn run(
                                 if number(data, "protocol_version")? != 1 {
                                     return Err("Discord requested a voice encryption downgrade; call stopped");
                                 }
+                                if dave.transport_only() {
+                                    return Err(STAGE_UPGRADE);
+                                }
                                 capture_reset = true;
                                 let id = transition(data)?;
                                 dave.prepare_protocol(id);
@@ -1585,6 +1618,9 @@ pub(crate) async fn run(
                             24 => {
                                 if number(data, "protocol_version")? != 1 {
                                     return Err("Unsupported DAVE protocol version; call stopped");
+                                }
+                                if dave.transport_only() {
+                                    return Err(STAGE_UPGRADE);
                                 }
                                 if number(data, "epoch")? == 1 {
                                     capture_reset = true;
@@ -1615,7 +1651,7 @@ pub(crate) async fn run(
                                     && let Some(value) = data["audio_ssrc"].as_u64().and_then(|v| u32::try_from(v).ok())
                                     && value != 0
                                 {
-                                    mixer.announce(user, value)?;
+                                    announce(&mut mixer, user, value, credentials.stage)?;
                                 }
                                 // Their camera. (Nothing here may end the call: a camera that
                                 // cannot be shown is simply not shown.)
@@ -1657,6 +1693,10 @@ pub(crate) async fn run(
                             return Err("Truncated DAVE signaling");
                         }
                         seq_ack = i64::from(u16::from_be_bytes([bytes[0], bytes[1]]));
+                        // Group messages mean nothing without a group.
+                        if dave.transport_only() {
+                            continue;
+                        }
                         let opcode = bytes[2];
                         let data = &bytes[3..];
                         match opcode {
@@ -1729,6 +1769,7 @@ mod tests {
             user: 1,
             server,
             channel: 3,
+            stage: false,
             session: Zeroizing::new("synthetic-session".into()),
             token: Zeroizing::new("synthetic-token".into()),
         }

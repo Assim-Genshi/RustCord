@@ -173,7 +173,7 @@ pub enum Command {
     VoiceMoved(Id),
     /// Both halves of the voice credentials arrived: start the call.
     /// `gen` tags the call's events, so a replaced call's late events are ignored.
-    VoiceConnect { gen: u64, user: Id, session_id: String, token: String, endpoint: String, server: Id, channel: Id },
+    VoiceConnect { gen: u64, user: Id, session_id: String, token: String, endpoint: String, server: Id, channel: Id, stage: bool },
     /// End the call (the op 4 to leave is sent separately).
     VoiceDisconnect,
     /// Mute / deafen changed: applied to the running call and sent as one voice state.
@@ -1385,8 +1385,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     }
                 }
             }
-            Command::VoiceConnect { gen, user, session_id, token, endpoint, server, channel } => {
-                let cfg = voice::VoiceConfig { user_id: user.0, session_id, token, endpoint, server_id: server.0, channel_id: channel.0 };
+            Command::VoiceConnect { gen, user, session_id, token, endpoint, server, channel, stage } => {
+                let cfg = voice::VoiceConfig { user_id: user.0, session_id, token, endpoint, server_id: server.0, channel_id: channel.0, stage };
                 let em2 = em.clone();
                 let on_event = move |e| em2.emit(Event::Voice(gen, e));
                 let rt = tokio::runtime::Handle::current();

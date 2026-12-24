@@ -272,7 +272,7 @@ pub(crate) fn decrypt_video(
     if !dave.contains(user) {
         return None;
     }
-    let Ok(data) = dave.session.decrypt(user, davey::MediaType::VIDEO, &received.data) else {
+    let Some(data) = dave.decrypt(user, davey::MediaType::VIDEO, &received.data) else {
         receivers.require_keyframe(user);
         return None;
     };

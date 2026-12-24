@@ -3475,6 +3475,7 @@
   "Stage Channel Permissions": "การอนุญาตช่องเวที",
   "Stage Topic": "หัวข้อของเวที",
   "Stage channel": "ช่องเวที",
+  "Stage channels aren't end-to-end encrypted.": "ช่องเวที ไม่ได้เข้ารหัสจากต้นทางถึงปลายทาง",
   "Stand out with exclusive badges": "โดดเด่นด้วยป้ายพิเศษ",
   "Stand out with special, themed badge packs for your Server Tag.": "โดดเด่นด้วยชุดป้ายธีมพิเศษสำหรับแท็กเซิร์ฟเวอร์ของคุณ",
   "Star on GitHub": "กดดาวบน GitHub",

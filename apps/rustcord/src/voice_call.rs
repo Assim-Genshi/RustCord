@@ -137,6 +137,9 @@ pub struct VoiceSession {
     /// The call is running on the voice server.
     pub started: bool,
     pub connected: bool,
+    /// The connection is end-to-end encrypted; a Stage's may not be. Means something only
+    /// while `connected`.
+    pub encrypted: bool,
     /// Discord closed the call's socket (moved or disconnected by a moderator): the
     /// gateway says which.
     pub dropped: bool,
@@ -180,13 +183,16 @@ pub fn ping_color(ms: Option<u32>) -> Color32 {
     }
 }
 
+/// Discord runs Stages without DAVE: nothing may claim otherwise.
+pub(crate) const STAGE_NOT_ENCRYPTED: &str = "Stage channels aren't end-to-end encrypted.";
+
 fn wait_for_voice_update(reason: &str) -> bool {
     reason.ends_with("disconnected this device from the call") || reason.ends_with("(4022)")
 }
 
 /// Disconnect reasons that come back identically on every attempt, so an automatic rejoin
 /// only costs time: the channel runs without DAVE end-to-end encryption (RustCord joins
-/// only encrypted calls), Discord refused the credentials, or the endpoint was unusable.
+/// only encrypted calls, Stages aside), Discord refused the credentials, or the endpoint was unusable.
 fn permanent_failure(reason: &str) -> bool {
     reason.contains("encryption was not negotiated")
         || reason.contains("encryption downgrade")
@@ -1045,6 +1051,7 @@ impl RustCord {
                 server: None,
                 started: true,
                 connected: true,
+                encrypted: !self.is_stage(channel),
                 dropped: false,
                 ping: Some(30),
                 speaking: HashSet::new(),
@@ -1342,6 +1349,7 @@ impl RustCord {
             server: None,
             started: false,
             connected: false,
+            encrypted: false,
             dropped: false,
             ping: None,
             speaking: HashSet::new(),
@@ -1624,6 +1632,7 @@ impl RustCord {
 
     fn maybe_start_call(&mut self) {
         let Some(user) = self.store.me_id() else { return };
+        let stage = self.voice.as_ref().is_some_and(|v| self.is_stage(v.channel));
         let Some(v) = self.voice.as_mut() else { return };
         if v.started {
             return;
@@ -1642,7 +1651,7 @@ impl RustCord {
         v.gen = next_gen();
         let server = v.guild.unwrap_or(v.channel);
         log::info!("voice: connecting to {} (call {}, {} ms after the join)", endpoint_name(&endpoint), v.gen, v.joined_at.elapsed().as_millis());
-        self.backend.send(Command::VoiceConnect { gen: v.gen, user, session_id, token, endpoint, server, channel: v.channel });
+        self.backend.send(Command::VoiceConnect { gen: v.gen, user, session_id, token, endpoint, server, channel: v.channel, stage });
     }
 
     /// The call dropped (or never came up): rejoin automatically, waiting a little longer
@@ -1771,9 +1780,10 @@ impl RustCord {
             return;
         }
         match e {
-            voice::VoiceEvent::Connected => {
+            voice::VoiceEvent::Connected { encrypted } => {
                 log::info!("voice: connected (call {gen}) {} ms after the join", v.joined_at.elapsed().as_millis());
                 v.connected = true;
+                v.encrypted = encrypted;
                 let first = v.connected_at.is_none();
                 v.connected_at.get_or_insert_with(Instant::now);
                 v.up_since = Some(Instant::now());
@@ -2049,7 +2059,7 @@ impl RustCord {
         let Some(v) = self.voice.as_ref() else { return };
         let pings: Vec<(Instant, u32)> = v.pings.iter().copied().collect();
         let server = v.server.as_ref().map(|(_, e)| endpoint_name(e)).filter(|s| !s.is_empty());
-        let (connected, last) = (v.connected, v.ping);
+        let (connected, encrypted, last) = (v.connected, v.encrypted, v.ping);
         let average = (!pings.is_empty()).then(|| pings.iter().map(|(_, ms)| u64::from(*ms)).sum::<u64>() / pings.len() as u64);
         let area = egui::Area::new(egui::Id::new("voice_stats"))
             .order(Order::Foreground)
@@ -2085,7 +2095,9 @@ impl RustCord {
                         let y = ui.cursor().top();
                         ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0_f32, t.border_subtle));
                         ui.add_space(8.0);
-                        let (glyph_color, title, sub) = if connected {
+                        let (glyph_color, title, sub) = if connected && !encrypted {
+                            (t.text_muted, crate::i18n::tr("Voice Connected"), crate::i18n::tr(STAGE_NOT_ENCRYPTED))
+                        } else if connected {
                             (VOICE_GREEN, crate::i18n::tr("Secure Connection"), crate::i18n::tr("End-to-end encrypted (DAVE): only people in the call can hear it."))
                         } else {
                             (t.text_muted, crate::i18n::tr("Securing connection…"), crate::i18n::tr("Setting up end-to-end encryption (DAVE)."))
@@ -2256,6 +2268,8 @@ mod tests {
         assert!(permanent_failure("Required DAVE version 1 encryption was not negotiated"));
         assert!(permanent_failure("Discord requested a voice encryption downgrade; call stopped"));
         assert!(permanent_failure("Discord voice authentication failed; the voice token is invalid (4004)"));
+        // (A Stage that turned encryption on: joining again negotiates it.)
+        assert!(!permanent_failure("Discord turned on end-to-end encryption for this Stage; rejoin the call"));
         assert!(!permanent_failure("Voice connection timed out"));
         assert!(!permanent_failure("Discord voice session timed out; rejoin the call (4009)"));
         assert!(!permanent_failure("Discord voice connection closed; rejoin the call"));

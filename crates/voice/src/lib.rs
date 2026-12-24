@@ -26,6 +26,7 @@
 //!         endpoint: "c-ams05-1a2b3c4d.discord.media:443".into(),
 //!         server_id: 2, // guild_id, or the channel id for DM calls
 //!         channel_id: 3,
+//!         stage: false,
 //!     },
 //!     rt,
 //!     |event| println!("{event:?}"),
@@ -124,6 +125,9 @@ pub struct VoiceConfig {
     pub server_id: u64,
     /// The voice channel ID (also the DAVE group ID).
     pub channel_id: u64,
+    /// The channel is a Stage: Discord may run it without end-to-end encryption, which is
+    /// refused everywhere else.
+    pub stage: bool,
 }
 impl fmt::Debug for VoiceConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -134,6 +138,7 @@ impl fmt::Debug for VoiceConfig {
             .field("endpoint", &self.endpoint)
             .field("server_id", &self.server_id)
             .field("channel_id", &self.channel_id)
+            .field("stage", &self.stage)
             .finish()
     }
 }
@@ -141,10 +146,10 @@ impl fmt::Debug for VoiceConfig {
 /// Events of one call, delivered from background threads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VoiceEvent {
-    /// Joined and end-to-end encrypted (DAVE); audio flows. Sent once per connection. When
-    /// you are alone in the channel this comes as soon as the empty group is set up; audio
-    /// starts flowing when somebody joins.
-    Connected,
+    /// Joined; audio flows. Sent once per connection. When you are alone in the channel
+    /// this comes as soon as the empty group is set up; audio starts flowing when somebody
+    /// joins. `encrypted`: end-to-end (DAVE); only a Stage can lack it.
+    Connected { encrypted: bool },
     /// Someone (including you) started or stopped producing audible sound.
     Speaking { user_id: u64, speaking: bool },
     /// A user connected to the voice server (opcode 11), including those already present
@@ -378,6 +383,7 @@ impl VoiceHandle {
             user: cfg.user_id,
             server: cfg.server_id,
             channel: cfg.channel_id,
+            stage: cfg.stage,
             session: Zeroizing::new(cfg.session_id),
             token: Zeroizing::new(cfg.token),
         };
@@ -465,14 +471,15 @@ fn forward(
     connected: &std::cell::Cell<bool>,
 ) {
     match status {
-        // Devices open (and capture may leave) only once DAVE secured the call, as in Serein.
-        Status::Ready | Status::WaitingForPeer => {
+        // Devices open (and capture may leave) only once the call is secured, as in Serein:
+        // by DAVE, or in a Stage without it by the transport encryption.
+        Status::Ready { .. } | Status::WaitingForPeer => {
             shared.set_media_ready(true);
             if status == Status::WaitingForPeer {
                 events.emit(VoiceEvent::Progress("waiting for a peer"));
             }
             if !connected.replace(true) {
-                events.emit(VoiceEvent::Connected);
+                events.emit(VoiceEvent::Connected { encrypted: status != (Status::Ready { encrypted: false }) });
             }
         }
         Status::Connecting | Status::Discovering | Status::Securing => {
@@ -1299,6 +1306,7 @@ mod tests {
             endpoint: endpoint.into(),
             server_id: 30,
             channel_id: 3,
+            stage: false,
         }
     }
     fn stream_config(endpoint: &str) -> StreamConfig {
