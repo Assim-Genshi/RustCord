@@ -94,7 +94,7 @@ impl RustCord {
     /// The DM list in order: Discord's pinned ones first under "Direct
     /// Messages", as without the plugin.
     pub(super) fn dm_entries(&self, groups: &[Group]) -> Vec<Entry> {
-        let mut list = self.store.dm_list();
+        let mut list = self.store.dm_list().to_vec();
         list.sort_by_key(|id| !self.store.pinned_dms.contains(id));
         let own_order = self.rencord.enabled(pin_dms::ID).is_some_and(|p| pin_dms::own_order(&p.settings));
         let open = self.current_channel.filter(|_| !self.friends_open);
