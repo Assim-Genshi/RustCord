@@ -994,7 +994,7 @@ fn attachment_picture(a: &Attachment, max_w: f32) -> (String, egui::Vec2) {
 /// An image attachment's address for drawing it at about `w` × `h`: a copy
 /// Discord's media proxy makes at that size; a GIF's original (so it
 /// plays); a file being sent, its own bytes.
-fn picture_url(a: &Attachment, w: f32, h: f32) -> String {
+pub(super) fn picture_url(a: &Attachment, w: f32, h: f32) -> String {
     let base = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };
     if base.starts_with("bytes://") {
         base.clone()
