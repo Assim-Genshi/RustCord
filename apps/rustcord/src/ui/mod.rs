@@ -1012,7 +1012,9 @@ pub fn set_animating(on: bool) {
 }
 
 pub fn animating() -> bool {
-    ANIMATE.load(std::sync::atomic::Ordering::Relaxed) && !REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed)
+    ANIMATE.load(std::sync::atomic::Ordering::Relaxed)
+        && !REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed)
+        && !crate::hibernate::active()
 }
 
 /// Whether a sticker that should move now does. With "Animate on
@@ -1020,7 +1022,7 @@ pub fn animating() -> bool {
 /// point at it, so Reduced Motion doesn't stop it.
 pub fn sticker_plays() -> bool {
     let relaxed = std::sync::atomic::Ordering::Relaxed;
-    ANIMATE.load(relaxed) && (!REDUCED_MOTION.load(relaxed) || sticker_animation() == 1)
+    ANIMATE.load(relaxed) && !crate::hibernate::active() && (!REDUCED_MOTION.load(relaxed) || sticker_animation() == 1)
 }
 
 /// Settings → Accessibility → Reduced motion: nothing animates.
@@ -1417,7 +1419,7 @@ pub fn emoji_image(id: Option<discord::model::Id>, name: Option<&str>, animated:
 
 /// Custom emoji image, animated when it is.
 pub fn emoji_img(id: discord::model::Id, animated: bool, size: u32) -> String {
-    let animated = animated && ANIMATE_EMOJI.load(std::sync::atomic::Ordering::Relaxed);
+    let animated = animated && ANIMATE_EMOJI.load(std::sync::atomic::Ordering::Relaxed) && !crate::hibernate::active();
     anim(&discord::model::emoji_url(id, animated, size))
 }
 
@@ -1942,16 +1944,22 @@ fn elide_emoji_line<'a>(ui: &Ui, text: &'a str, font: &FontId, max_w: f32, custo
 /// picture ever scrolled past.
 const THUMBS_KEPT: usize = 256;
 
+/// Blurred preview textures, by placeholder, and the pass each was last drawn.
+type Thumbs = std::collections::HashMap<String, (Option<egui::TextureHandle>, u64)>;
+static THUMBS: std::sync::Mutex<Option<Thumbs>> = std::sync::Mutex::new(None);
+
+/// Let go of the blurred preview textures (Game Mode / Tray Hibernation).
+pub(crate) fn forget_thumb_textures() {
+    *THUMBS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// Discord's blurred preview for a picture, as a small texture (cached per
 /// preview, see [`THUMBS_KEPT`]).
 fn thumb_texture(ctx: &egui::Context, placeholder: &str) -> Option<egui::TextureHandle> {
     use base64::Engine;
-    use std::collections::HashMap;
-    type Thumbs = HashMap<String, (Option<egui::TextureHandle>, u64)>;
-    static THUMBS: std::sync::Mutex<Option<Thumbs>> = std::sync::Mutex::new(None);
     let pass = ctx.cumulative_pass_nr();
     let mut thumbs = THUMBS.lock().unwrap_or_else(|e| e.into_inner());
-    let thumbs = thumbs.get_or_insert_with(HashMap::new);
+    let thumbs = thumbs.get_or_insert_with(Thumbs::new);
     if let Some((known, shown)) = thumbs.get_mut(placeholder) {
         *shown = pass;
         return known.clone();
