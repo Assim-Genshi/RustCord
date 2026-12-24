@@ -903,6 +903,15 @@ mod tests {
     }
 
     #[test]
+    fn animated_server_icons_use_gif_urls() {
+        let v = json!({ "guilds": [{ "id": "1", "name": "Animated", "icon": "a_abc" }] });
+        assert_eq!(
+            parse(&v, 1.0)[0].icon.as_deref(),
+            Some("https://cdn.discordapp.com/icons/1/a_abc.gif?size=48")
+        );
+    }
+
+    #[test]
     fn queries_are_encoded_as_discord_web_encodes_them() {
         assert_eq!(uri_component("rock & roll"), "rock%20%26%20roll");
         assert_eq!(uri_component("it's (fun)!*~"), "it's%20(fun)!*~");
