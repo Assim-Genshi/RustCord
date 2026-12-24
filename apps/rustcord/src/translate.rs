@@ -101,8 +101,8 @@ struct Job {
     from: Option<&'static str>,
     to: &'static str,
     /// By the online services instead of the offline models (the Translate
-    /// plugin's engine setting): see [`online`].
-    online: bool,
+    /// plugin's engine setting), while that holds: see [`online`].
+    online: Option<online::Permit>,
 }
 
 pub struct Translator {
@@ -114,6 +114,7 @@ pub struct Translator {
     outgoing: HashMap<Id, Outgoing>,
     /// The last message box request's number.
     requests: u64,
+    online: online::Permits,
 }
 
 /// How long a message box's translation (or the note that its text is
@@ -224,7 +225,7 @@ struct Shown {
 impl Default for Translator {
     fn default() -> Self {
         let (sender, updates) = mpsc::channel();
-        Self { jobs: None, sender, updates, shown: HashMap::new(), outgoing: HashMap::new(), requests: 0 }
+        Self { jobs: None, sender, updates, shown: HashMap::new(), outgoing: HashMap::new(), requests: 0, online: Default::default() }
     }
 }
 
@@ -241,7 +242,7 @@ impl Translator {
             return;
         }
         let to = to.and_then(tag).unwrap_or_else(interface_language);
-        let job = Job { key: Key::Message(msg), text: text.to_string(), kept: Vec::new(), context, from: from.and_then(tag), to, online };
+        let job = Job { key: Key::Message(msg), text: text.to_string(), kept: Vec::new(), context, from: from.and_then(tag), to, online: online.then(|| self.online.give()) };
         let state = self.queue(ctx, job);
         self.shown.insert(msg, Shown { source: fingerprint(text), below, state });
     }
@@ -255,7 +256,7 @@ impl Translator {
         self.requests += 1;
         outgoing.request = self.requests;
         // (No context: your messages around it may be translations already.)
-        let job = Job { key: Key::Draft { channel, request: outgoing.request }, text: text.to_string(), kept, context: String::new(), from: from.and_then(tag), to, online };
+        let job = Job { key: Key::Draft { channel, request: outgoing.request }, text: text.to_string(), kept, context: String::new(), from: from.and_then(tag), to, online: online.then(|| self.online.give()) };
         outgoing.state = self.queue(ctx, job);
         self.outgoing.insert(channel, outgoing);
     }
@@ -303,6 +304,12 @@ impl Translator {
     /// whether it shows under the text.
     pub fn get(&self, msg: Id, content: &str) -> Option<(&State, bool)> {
         self.shown.get(&msg).filter(|s| s.source == fingerprint(content)).map(|s| (&s.state, s.below))
+    }
+
+    /// Who translates online now (None with the plugin or that engine off):
+    /// when it changes, no text still waiting is sent any more.
+    pub fn online_for(&mut self, account: Option<Id>) {
+        self.online.hold_for(account);
     }
 
     /// Take in what the worker has done (each frame; cheap when it's nothing).
@@ -359,6 +366,8 @@ struct Held {
     /// had (whatlang guesses instead until the worker next goes idle).
     identifier: Option<Option<LangId>>,
     net: Net,
+    /// The online services' own client (see [`online`]).
+    web: Option<reqwest::Client>,
     /// When MyMemory may be asked again, once its quota is used up.
     mymemory_again: Option<Instant>,
 }
@@ -370,7 +379,7 @@ fn work(inbox: &Receiver<Job>, updates: &Sender<(Key, State)>, ctx: &egui::Conte
             Ok(job) => job,
             Err(RecvTimeoutError::Timeout) => {
                 // Idle: the models and the network go, and RAM goes back.
-                held = Held::default();
+                held = Held { mymemory_again: held.mymemory_again, ..Default::default() };
                 crate::diagnostics::release_this_threads_memory();
                 match inbox.recv() {
                     Ok(job) => job,
@@ -393,8 +402,8 @@ fn translate(job: &Job, held: &mut Held, send: &dyn Fn(State)) -> Result<State, 
     if !pieces.iter().any(|p| p.translate) {
         return Err(crate::i18n::tr("There's nothing to translate in this message").to_string());
     }
-    if job.online {
-        return online::translate(job, &pieces, held, send);
+    if let Some(permit) = &job.online {
+        return online::translate(job, permit, &pieces, held, send);
     }
     let from = match job.from {
         Some(from) => Some(from),

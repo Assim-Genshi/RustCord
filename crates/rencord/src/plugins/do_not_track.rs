@@ -13,7 +13,7 @@ impl Plugin for DoNotTrack {
         PluginMeta {
             id: ID,
             name: "DoNotTrack",
-            description: "One switch for no activity at all: RustCord doesn't look for games, take their Rich Presence, share what you play or listen to, or use the RustCord badge. Automatic Streamer Mode needs game detection, so it pauses too.",
+            description: "One switch for no activity at all: RustCord doesn't look for games, take their Rich Presence, share what you play or listen to, or use the RustCord badge. Automatic Streamer Mode needs game detection, so it pauses too. The game overlay, if you turned it on, still knows which game is in front.",
             authors: &["RustCord", "EpicSkydex"],
             vencord_equivalent: None,
             default_enabled: false,

@@ -1221,7 +1221,9 @@ impl RustCord {
         self.do_not_track_was = on;
         if on {
             self.rpc_activities.clear();
-            self.backend.send(Command::SpotifyHide);
+            // (Now, whatever `sync_rpc_presence`'s limit says.)
+            self.rpc_sends.clear();
+            self.backend.send(Command::HideActivities);
         }
         self.serve_rpc();
         self.sync_rpc_presence();

@@ -673,6 +673,8 @@ pub struct RustCord {
     pub games: crate::games::Games,
     /// Rencord's AutoDNDWhilePlaying already dealt with the game running now.
     pub auto_status_seen: bool,
+    /// When it last tried to put your status back.
+    pub auto_status_tried: Option<Instant>,
     /// You share your screen with Rencord's StreamerModeOnStream on.
     pub streamer_mode_streaming: bool,
     /// When Spotify was last looked at (for "Listening to Spotify").
@@ -1162,6 +1164,7 @@ impl RustCord {
             settings_retry: None,
             games: Default::default(),
             auto_status_seen: false,
+            auto_status_tried: None,
             streamer_mode_streaming: false,
             spotify_at: None,
             spotify_fresh: false,
@@ -1949,6 +1952,9 @@ impl RustCord {
     fn reset_session(&mut self) {
         self.rencord.external = Default::default();
         self.auto_status_seen = false;
+        self.auto_status_tried = None;
+        // (A status change's answer goes with the session that asked.)
+        self.status_undo = None;
         self.store = Store::default();
         self.chat_cache.take();
         self.registry.clear();
@@ -6254,6 +6260,7 @@ impl eframe::App for RustCord {
         self.handle_shortcuts(ctx);
         self.pump_events();
         self.translator.poll();
+        self.translate_online_tick();
         self.invites_tick(ctx);
         if let (Some(action), Some(ch)) = (DEV_ACTION.lock().ok().and_then(|mut a| a.take()), self.current_channel) {
             match action {

@@ -829,8 +829,8 @@ pub struct LocalPrefs {
     /// StreamerModeOnStream); your own setting above stays as it is.
     #[serde(skip)]
     pub streamer_mode_for_stream: bool,
-    /// The status Rencord's AutoDNDWhilePlaying puts back after a game.
-    pub auto_status: Option<rencord::plugins::auto_dnd_while_playing::Changed>,
+    /// The statuses Rencord's AutoDNDWhilePlaying puts back after a game, by account.
+    pub auto_status: Vec<(Id, rencord::plugins::auto_dnd_while_playing::Changed)>,
     /// Discord's "Automatically enable Streamer Mode if OBS or XSplit are
     /// running" (its `autoToggle`, on by default): only while Detect
     /// Running Games is on, the one time RustCord looks at the programs.
@@ -1029,7 +1029,7 @@ impl Default for LocalPrefs {
             ctrl_enter_send: false,
             streamer_mode: false,
             streamer_mode_for_stream: false,
-            auto_status: None,
+            auto_status: Vec::new(),
             streamer_auto: true,
             streamer_hide_personal: true,
             streamer_hide_invites: true,

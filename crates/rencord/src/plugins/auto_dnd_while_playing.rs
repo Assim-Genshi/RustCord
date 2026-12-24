@@ -2,7 +2,6 @@
 //! and yours back when it ends.
 
 use crate::{Category, Plugin, PluginMeta, SettingDef};
-use discord::model::Id;
 
 pub const ID: &str = "AutoDNDWhilePlaying";
 /// The setting: the status while you play.
@@ -33,11 +32,11 @@ impl Plugin for AutoDNDWhilePlaying {
     }
 }
 
-/// A status the plugin changed: whose, from what and to what. RustCord keeps
-/// it on disk, so yours comes back even when RustCord was closed mid-game.
+/// A status the plugin changed, from what and to what. RustCord keeps it on
+/// disk for each account, so yours comes back even when RustCord was closed
+/// mid-game.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Changed {
-    pub account: Id,
     pub before: String,
     pub to: String,
 }
@@ -45,25 +44,26 @@ pub struct Changed {
 /// One look at the game and your status: the status to set now, if any.
 /// `playing` is None until it's known whether a game runs. `seen` says this
 /// game was already dealt with, so a status you pick while you play stays.
-pub fn step(seen: &mut bool, changed: &mut Option<Changed>, me: Id, current: &str, playing: Option<bool>, to: &str) -> Option<String> {
-    // Changed by hand (or refused by Discord) since: nothing to put back.
-    if changed.as_ref().is_some_and(|c| c.account == me && c.to != current) {
+/// `changed` is kept until your status is back: Discord can refuse it.
+pub fn step(seen: &mut bool, changed: &mut Option<Changed>, current: &str, playing: Option<bool>, to: &str) -> Option<String> {
+    // It's back, or was changed by hand since: nothing to put back.
+    if changed.as_ref().is_some_and(|c| c.to != current || c.before == current) {
         *changed = None;
     }
     if !playing? {
         *seen = false;
-        return changed.take_if(|c| c.account == me).map(|c| c.before);
+        return changed.as_ref().map(|c| c.before.clone());
     }
     let first = !std::mem::replace(seen, true);
     match changed {
-        Some(c) if c.account == me => {
+        Some(c) => {
             // Another status picked in the plugin's settings.
             let other = c.to != to;
             c.to = to.into();
             other.then(|| to.into())
         }
         _ if first && current != to && current != "invisible" => {
-            *changed = Some(Changed { account: me, before: current.into(), to: to.into() });
+            *changed = Some(Changed { before: current.into(), to: to.into() });
             Some(to.into())
         }
         _ => None,
@@ -74,51 +74,49 @@ pub fn step(seen: &mut bool, changed: &mut Option<Changed>, me: Id, current: &st
 mod tests {
     use super::*;
 
-    const ME: Id = Id(1);
-
     #[test]
     fn a_game_changes_the_status_and_its_end_puts_it_back() {
         let (mut seen, mut changed) = (false, None);
-        let mut look = |current: &str, playing| step(&mut seen, &mut changed, ME, current, playing, "dnd");
+        let mut look = |current: &str, playing| step(&mut seen, &mut changed, current, playing, "dnd");
         assert_eq!(look("online", None), None, "not known yet");
         assert_eq!(look("online", Some(false)), None);
         assert_eq!(look("online", Some(true)).as_deref(), Some("dnd"));
         assert_eq!(look("dnd", Some(true)), None);
         assert_eq!(look("dnd", Some(false)).as_deref(), Some("online"));
-        assert_eq!(look("online", Some(false)), None, "once");
+        assert_eq!(look("dnd", Some(false)).as_deref(), Some("online"), "until it went through");
+        assert_eq!(look("online", Some(false)), None);
+        assert_eq!(look("dnd", Some(false)), None, "set by hand later");
     }
 
     #[test]
     fn a_status_picked_while_playing_stays() {
         let (mut seen, mut changed) = (false, None);
-        assert!(step(&mut seen, &mut changed, ME, "online", Some(true), "dnd").is_some());
-        assert_eq!(step(&mut seen, &mut changed, ME, "idle", Some(true), "dnd"), None);
-        assert_eq!(step(&mut seen, &mut changed, ME, "idle", Some(false), "dnd"), None);
+        assert!(step(&mut seen, &mut changed, "online", Some(true), "dnd").is_some());
+        assert_eq!(step(&mut seen, &mut changed, "idle", Some(true), "dnd"), None);
+        assert_eq!(step(&mut seen, &mut changed, "idle", Some(false), "dnd"), None);
         assert_eq!(changed, None);
         // Already on it, or invisible: nothing to change or to put back.
         for current in ["dnd", "invisible"] {
-            assert_eq!(step(&mut seen, &mut changed, ME, current, Some(true), "dnd"), None);
-            assert_eq!(step(&mut seen, &mut changed, ME, current, Some(false), "dnd"), None);
+            assert_eq!(step(&mut seen, &mut changed, current, Some(true), "dnd"), None);
+            assert_eq!(step(&mut seen, &mut changed, current, Some(false), "dnd"), None);
         }
     }
 
     #[test]
     fn a_restart_in_the_middle_of_a_game_keeps_what_to_put_back() {
         let (mut seen, mut changed) = (false, None);
-        assert!(step(&mut seen, &mut changed, ME, "idle", Some(true), "dnd").is_some());
+        assert!(step(&mut seen, &mut changed, "idle", Some(true), "dnd").is_some());
         seen = false;
-        assert_eq!(step(&mut seen, &mut changed, ME, "dnd", None, "dnd"), None);
-        assert_eq!(step(&mut seen, &mut changed, ME, "dnd", Some(true), "dnd"), None, "still playing");
-        // Another account signed in: its status is its own.
-        assert_eq!(step(&mut seen, &mut changed, Id(2), "dnd", Some(false), "dnd"), None);
-        assert_eq!(step(&mut seen, &mut changed, ME, "dnd", Some(false), "dnd").as_deref(), Some("idle"));
+        assert_eq!(step(&mut seen, &mut changed, "dnd", None, "dnd"), None);
+        assert_eq!(step(&mut seen, &mut changed, "dnd", Some(true), "dnd"), None, "still playing");
+        assert_eq!(step(&mut seen, &mut changed, "dnd", Some(false), "dnd").as_deref(), Some("idle"));
     }
 
     #[test]
     fn another_status_in_the_settings_applies_at_once() {
         let (mut seen, mut changed) = (false, None);
-        assert!(step(&mut seen, &mut changed, ME, "online", Some(true), "dnd").is_some());
-        assert_eq!(step(&mut seen, &mut changed, ME, "dnd", Some(true), "idle").as_deref(), Some("idle"));
-        assert_eq!(step(&mut seen, &mut changed, ME, "idle", Some(false), "idle").as_deref(), Some("online"));
+        assert!(step(&mut seen, &mut changed, "online", Some(true), "dnd").is_some());
+        assert_eq!(step(&mut seen, &mut changed, "dnd", Some(true), "idle").as_deref(), Some("idle"));
+        assert_eq!(step(&mut seen, &mut changed, "idle", Some(false), "idle").as_deref(), Some("online"));
     }
 }

@@ -5,6 +5,9 @@
 //! links, emoji and code stay here, as with the offline models.
 
 use super::{detect, identifier, network, prose, tag, Held, Job, Piece, State};
+use discord::model::Id;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// MyMemory's longest text, in bytes.
@@ -14,10 +17,46 @@ const QUOTA_PAUSE: Duration = Duration::from_secs(60 * 60);
 /// One request at most, and all of a message's.
 const TIMEOUT: Duration = Duration::from_secs(15);
 const DEADLINE: Duration = Duration::from_secs(40);
+/// The most runs of prose one message is sent in, and the longest answer.
+const MOST_RUNS: usize = 40;
+const LONGEST_ANSWER: usize = 256 * 1024;
 /// "Undetermined": a language RustCord has no name for.
 const UNKNOWN: &str = "und";
 
-pub(super) fn translate(job: &Job, pieces: &[Piece], held: &mut Held, send: &dyn Fn(State)) -> Result<State, String> {
+/// Hands out the [`Permit`]s, and takes them all back when online
+/// translation is switched off or another account takes over.
+#[derive(Default)]
+pub(super) struct Permits {
+    current: Arc<AtomicU64>,
+    account: Option<Id>,
+}
+
+impl Permits {
+    pub(super) fn give(&self) -> Permit {
+        Permit { current: self.current.clone(), number: self.current.load(Ordering::Acquire) }
+    }
+
+    pub(super) fn hold_for(&mut self, account: Option<Id>) {
+        if self.account != account {
+            self.account = account;
+            self.current.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// A text may be sent, until it's taken back.
+pub(super) struct Permit {
+    current: Arc<AtomicU64>,
+    number: u64,
+}
+
+impl Permit {
+    fn holds(&self) -> bool {
+        self.current.load(Ordering::Acquire) == self.number
+    }
+}
+
+pub(super) fn translate(job: &Job, permit: &Permit, pieces: &[Piece], held: &mut Held, send: &dyn Fn(State)) -> Result<State, String> {
     send(State::Working);
     // (All of the message tells its language better than a piece of it. Google
     // tells one RustCord can't.)
@@ -28,6 +67,9 @@ pub(super) fn translate(job: &Job, pieces: &[Piece], held: &mut Held, send: &dyn
     if from == Some(job.to) {
         return Ok(State::Same(job.to));
     }
+    if pieces.iter().filter(|p| p.translate).count() > MOST_RUNS {
+        return Err(failed(&"too many pieces"));
+    }
     let until = Instant::now() + DEADLINE;
     let mut out = String::with_capacity(job.text.len());
     let mut languages = Vec::new();
@@ -37,10 +79,7 @@ pub(super) fn translate(job: &Job, pieces: &[Piece], held: &mut Held, send: &dyn
             out.push_str(piece.text);
             continue;
         }
-        if Instant::now() > until {
-            return Err(failed(&"timed out"));
-        }
-        let (text, language) = run(held, core, from, job.to)?;
+        let (text, language) = run(held, permit, until, core, from, job.to)?;
         languages.push(language);
         let (lead, trail) = (piece.text.len() - piece.text.trim_start().len(), piece.text.trim_end().len());
         out.push_str(&piece.text[..lead]);
@@ -63,18 +102,53 @@ fn source(languages: &[&'static str], to: &str) -> Option<&'static str> {
     languages.iter().copied().find(|l| *l != to)
 }
 
+/// How long the next request may take, if it may be made at all.
+fn time_left(permit: &Permit, until: Instant) -> Result<Duration, String> {
+    if !permit.holds() {
+        return Err(crate::i18n::tr("The translator stopped").to_string());
+    }
+    let left = until.saturating_duration_since(Instant::now());
+    if left.is_zero() { Err(failed(&"timed out")) } else { Ok(left.min(TIMEOUT)) }
+}
+
 /// One run of prose, translated, and the language it's in.
-fn run(held: &mut Held, text: &str, from: Option<&'static str>, to: &'static str) -> Result<(String, &'static str), String> {
+fn run(held: &mut Held, permit: &Permit, until: Instant, text: &str, from: Option<&'static str>, to: &'static str) -> Result<(String, &'static str), String> {
     let quota = held.mymemory_again.is_none_or(|at| Instant::now() >= at);
     // (MyMemory has to be told the language.)
     if let Some(from) = from.filter(|_| quota && text.len() <= MYMEMORY_LONGEST) {
-        match mymemory(held, text, from, to) {
+        match mymemory(held, time_left(permit, until)?, text, from, to) {
             Ok(translated) => return Ok((translated, from)),
             Err(Refused::Quota) => held.mymemory_again = Some(Instant::now() + QUOTA_PAUSE),
             Err(Refused::Other(e)) => log::info!("translate: MyMemory couldn't ({e}), asking Google"),
         }
     }
-    google(held, text, from, to)
+    google(held, time_left(permit, until)?, text, from, to)
+}
+
+/// The services' own client. It follows no redirect and names no page it
+/// comes from: either would hand the text to somebody else.
+fn web(held: &mut Held) -> Result<(&tokio::runtime::Runtime, &reqwest::Client), String> {
+    let (runtime, _) = network(&mut held.net)?;
+    if held.web.is_none() {
+        held.web = Some(reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).referer(false).user_agent("RustCord").build().map_err(plain)?);
+    }
+    Ok((runtime, held.web.as_ref().expect("made above")))
+}
+
+/// What went wrong, without the address asked: MyMemory's holds the text.
+fn plain(e: reqwest::Error) -> String {
+    e.without_url().to_string()
+}
+
+async fn body(mut answer: reqwest::Response) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = answer.chunk().await.map_err(plain)? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > LONGEST_ANSWER {
+            return Err("too big an answer".into());
+        }
+    }
+    String::from_utf8(bytes).map_err(|_| "unexpected answer".into())
 }
 
 #[derive(Debug, PartialEq)]
@@ -84,16 +158,15 @@ enum Refused {
 }
 
 /// MyMemory's API: no key, and a free quota a day.
-fn mymemory(held: &mut Held, text: &str, from: &str, to: &str) -> Result<String, Refused> {
+fn mymemory(held: &mut Held, time: Duration, text: &str, from: &str, to: &str) -> Result<String, Refused> {
     let pair = format!("{}|{}", web_tag(from), web_tag(to));
-    let (runtime, client) = network(&mut held.net).map_err(Refused::Other)?;
+    let (runtime, client) = web(held).map_err(Refused::Other)?;
     let answer = runtime.block_on(async {
-        let answer = client.get("https://api.mymemory.translated.net/get").query(&[("q", text), ("langpair", &pair)]).timeout(TIMEOUT).send().await?;
+        let answer = client.get("https://api.mymemory.translated.net/get").query(&[("q", text), ("langpair", &pair)]).timeout(time).send().await.map_err(plain)?;
         let status = answer.status();
-        answer.text().await.map(|body| (status, body))
+        body(answer).await.map(|body| (status, body))
     });
-    // (An error names the address asked, which holds the message.)
-    let (status, body) = answer.map_err(|e| Refused::Other(e.without_url().to_string()))?;
+    let (status, body) = answer.map_err(Refused::Other)?;
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
         return Err(Refused::Quota);
     }
@@ -128,14 +201,15 @@ fn failed(e: &dyn std::fmt::Display) -> String {
 
 /// Google Translate, by the address its web page's widgets use (Vencord's
 /// Translate does too): no key.
-fn google(held: &mut Held, text: &str, from: Option<&str>, to: &str) -> Result<(String, &'static str), String> {
-    let (runtime, client) = network(&mut held.net)?;
+fn google(held: &mut Held, time: Duration, text: &str, from: Option<&str>, to: &str) -> Result<(String, &'static str), String> {
+    let (runtime, client) = web(held)?;
     let answer = runtime.block_on(async {
         // (As a form: Google soon refuses the same in an address, with 429.)
         let form = [("client", "gtx"), ("sl", from.map_or("auto", web_tag)), ("tl", web_tag(to)), ("dt", "t"), ("q", text)];
-        client.post("https://translate.googleapis.com/translate_a/single").form(&form).timeout(TIMEOUT).send().await?.error_for_status()?.text().await
+        let answer = client.post("https://translate.googleapis.com/translate_a/single").form(&form).timeout(time).send().await.map_err(plain)?;
+        body(answer.error_for_status().map_err(plain)?).await
     });
-    let body = answer.map_err(|e| failed(&e.without_url()))?;
+    let body = answer.map_err(|e| failed(&e))?;
     parse_google(&body).ok_or_else(|| failed(&"unexpected answer"))
 }
 
@@ -189,6 +263,22 @@ mod tests {
         ] {
             assert!(matches!(parse_mymemory(bad), Err(Refused::Other(_))), "{bad}");
         }
+    }
+
+    #[test]
+    fn nothing_waiting_is_sent_once_its_switched_off() {
+        let mut permits = Permits::default();
+        permits.hold_for(Some(Id(1)));
+        let permit = permits.give();
+        permits.hold_for(Some(Id(1)));
+        let until = Instant::now() + DEADLINE;
+        assert!(time_left(&permit, until).is_ok_and(|left| left <= TIMEOUT));
+        assert!(time_left(&permit, Instant::now()).is_err(), "no time left");
+        permits.hold_for(None);
+        assert!(time_left(&permit, until).is_err());
+        // Another account, or switched on again: the old ones stay taken back.
+        permits.hold_for(Some(Id(2)));
+        assert!(time_left(&permit, until).is_err() && time_left(&permits.give(), until).is_ok());
     }
 
     #[test]

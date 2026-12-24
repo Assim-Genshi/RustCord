@@ -54,7 +54,7 @@ impl RustCord {
     pub fn auto_game_status_tick(&mut self) {
         use rencord::plugins::auto_dnd_while_playing as auto;
         let to = self.rencord.enabled(auto::ID).map(|p| p.settings.text(auto::STATUS));
-        if to.is_none() && self.prefs.auto_status.is_none() {
+        if to.is_none() && self.prefs.auto_status.is_empty() {
             return;
         }
         // (Nor while a change is on its way: a refused one puts yours back.)
@@ -66,14 +66,25 @@ impl RustCord {
             true => self.games.looked.then_some(self.games.playing.is_some()),
             false => Some(false),
         };
-        let before = self.prefs.auto_status.clone();
-        let set = auto::step(&mut self.auto_status_seen, &mut self.prefs.auto_status, me, &self.store.chosen_status, playing, to.as_deref().unwrap_or_default());
-        if self.prefs.auto_status != before {
+        let kept = self.prefs.auto_status.iter().find(|(account, _)| *account == me).map(|(_, c)| c.clone());
+        let mut changed = kept.clone();
+        let set = auto::step(&mut self.auto_status_seen, &mut changed, &self.store.chosen_status, playing, to.as_deref().unwrap_or_default());
+        if changed != kept {
+            self.prefs.auto_status.retain(|(account, _)| *account != me);
+            self.prefs.auto_status.extend(changed.map(|c| (me, c)));
             self.save_prefs();
         }
-        if let Some(status) = set {
-            self.set_status(&status, self.store.my_custom.clone());
+        let Some(status) = set else { return };
+        // (Refused when it was put back: again in a while, not every frame.)
+        if playing == Some(false) {
+            if self.auto_status_tried.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(5 * 60)) {
+                return;
+            }
+            self.auto_status_tried = Some(std::time::Instant::now());
+        } else {
+            self.auto_status_tried = None;
         }
+        self.set_status(&status, self.store.my_custom.clone());
     }
 
     /// Put the game detected running in your presence, unless "Share my

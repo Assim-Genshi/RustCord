@@ -137,6 +137,13 @@ impl RustCord {
             .is_some_and(|(_, s)| s.bool(plugin::AUTO_TRANSLATE))
     }
 
+    /// Each frame: translating online stops with the plugin or its setting,
+    /// and with the account.
+    pub(crate) fn translate_online_tick(&mut self) {
+        let account = self.rencord.enabled(plugin::ID).filter(|p| plugin::online(&p.settings)).and_then(|_| self.store.me_id());
+        self.translator.online_for(account);
+    }
+
     /// Whether the message box has the translate button.
     pub(super) fn translate_button_shown(&self) -> bool {
         self.translate_plugin()

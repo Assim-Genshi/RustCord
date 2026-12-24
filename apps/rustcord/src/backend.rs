@@ -187,8 +187,8 @@ pub enum Command {
     /// Look at what your Spotify is playing and put it in (or take it out of) your
     /// presence (when the Spotify connection's "Display Spotify as your status" is on).
     SpotifyPoll { user: Id, fresh: bool },
-    /// Take what Spotify plays out of your presence, an answer on its way too.
-    SpotifyHide,
+    /// Take every activity out of your presence, the ones being looked up too.
+    HideActivities,
     /// "Listening to SoundCloud" (`crate::soundcloud`): `share` is whether
     /// to (online, sharing activity, the switch on). Sent when that changes
     /// and after each new session; the system says when the song changes.
@@ -1456,7 +1456,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                         server.abort();
                     }
                 } else if rpc_server.is_none() {
-                    let (user, em) = (rpc_user.clone(), em.clone());
+                    // (It outlives the session it's started in.)
+                    let (user, em) = (rpc_user.clone(), base.clone());
                     rpc_server = Some(tokio::spawn(crate::rpc::serve(user, move |e| em.emit(Event::Rpc(e)))));
                 }
                 if let Ok(mut u) = rpc_user.lock() {
@@ -1583,13 +1584,14 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             Command::SoundCloud { share } => {
                 let _ = soundcloud.send(crate::soundcloud::Msg::Share { on: share, http: http.clone() });
             }
-            Command::SpotifyHide => {
+            Command::HideActivities => {
                 spotify_login.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                rpc_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if let Ok(mut s) = spotify_now.lock() {
                     *s = None;
                 }
                 if let Ok(mut p) = presence.lock() {
-                    p.set_spotify(None);
+                    p.hide_activities();
                 }
             }
             Command::SpotifyPoll { user, fresh } => {
