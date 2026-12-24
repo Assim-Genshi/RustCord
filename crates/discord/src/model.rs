@@ -2356,3 +2356,74 @@ mod activity_tests {
         assert_eq!(a.asset_url("http://ip-logger.example/pixel.png"), None);
     }
 }
+
+#[cfg(test)]
+mod guild_image_tests {
+    use super::*;
+
+    #[test]
+    fn guild_icons_and_banners_pick_gif_for_animated_hashes() {
+        let mut guild = Guild {
+            id: Id(42),
+            ..Default::default()
+        };
+        assert_eq!(guild.icon_url(128), None);
+        assert_eq!(guild.icon_animated_url(128), None);
+        assert_eq!(guild.banner_url(480), None);
+        guild.icon = Some("abc".into());
+        guild.banner = Some("def".into());
+        assert_eq!(
+            guild.icon_url(128).as_deref(),
+            Some("https://cdn.discordapp.com/icons/42/abc.png?size=128")
+        );
+        assert_eq!(
+            guild.icon_animated_url(128).as_deref(),
+            Some("https://cdn.discordapp.com/icons/42/abc.png?size=128")
+        );
+        assert_eq!(
+            guild.banner_url(480).as_deref(),
+            Some("https://cdn.discordapp.com/banners/42/def.png?size=480")
+        );
+        guild.icon = Some("a_abc".into());
+        guild.banner = Some("a_def".into());
+        assert_eq!(
+            guild.icon_url(128).as_deref(),
+            Some("https://cdn.discordapp.com/icons/42/a_abc.png?size=128"),
+            "the still URL stays PNG for contexts that do not animate"
+        );
+        assert_eq!(
+            guild.icon_animated_url(128).as_deref(),
+            Some("https://cdn.discordapp.com/icons/42/a_abc.gif?size=128")
+        );
+        assert_eq!(
+            guild.banner_url(480).as_deref(),
+            Some("https://cdn.discordapp.com/banners/42/a_def.gif?size=480")
+        );
+    }
+
+    #[test]
+    fn guild_profile_images_match_animated_hashes() {
+        let mut profile = GuildProfile {
+            id: Id(7),
+            ..Default::default()
+        };
+        assert_eq!(profile.icon_url(), None);
+        assert_eq!(profile.banner_url(), None);
+        profile.icon_hash = Some("a_icon".into());
+        profile.custom_banner_hash = Some("a_banner".into());
+        assert_eq!(
+            profile.icon_url().as_deref(),
+            Some("https://cdn.discordapp.com/icons/7/a_icon.gif?size=128")
+        );
+        assert_eq!(
+            profile.banner_url().as_deref(),
+            Some("https://cdn.discordapp.com/discovery-splashes/7/a_banner.gif?size=600")
+        );
+    }
+
+    #[test]
+    fn image_extension_follows_the_animated_prefix() {
+        assert_eq!(image_extension("a_123"), "gif");
+        assert_eq!(image_extension("123"), "png");
+    }
+}
