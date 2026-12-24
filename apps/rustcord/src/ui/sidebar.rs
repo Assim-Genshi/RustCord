@@ -2265,22 +2265,18 @@ impl RustCord {
         let rows = self.store.channel_rows_shared(gid);
         // An open forum post can be absent from the joined threads. Splice
         // just that row into the iterator without copying the whole guild.
-        let mut extra = None;
-        let mut split = rows.len();
-        if let Some(th) = self.current_channel.and_then(|c| self.store.channels.get(&c)).filter(|c| channel_kind::is_thread(c.kind) && c.guild_id == Some(gid)) {
-            if !rows.iter().any(|r| matches!(r, ChannelRow::Thread { id, .. } if *id == th.id)) {
-                for (i, row) in rows.iter().enumerate() {
-                    if let ChannelRow::Channel { id, parent, .. } = row {
-                        if Some(*id) == th.parent_id {
-                            split = i + 1;
-                            let last = !matches!(rows.get(split), Some(ChannelRow::Thread { .. }));
-                            extra = Some(ChannelRow::Thread { id: th.id, name: Store::channel_label(th).into(), category: *parent, last });
-                            break;
-                        }
-                    }
-                }
+        let extra = self.current_channel.and_then(|id| self.store.channels.get(&id)).and_then(|th| {
+            if !channel_kind::is_thread(th.kind) || th.guild_id != Some(gid) || rows.iter().any(|r| matches!(r, ChannelRow::Thread { id, .. } if *id == th.id)) {
+                return None;
             }
-        }
+            let (at, category) = rows.iter().enumerate().find_map(|(i, row)| match row {
+                ChannelRow::Channel { id, parent, .. } if Some(*id) == th.parent_id => Some((i + 1, *parent)),
+                _ => None,
+            })?;
+            let last = !matches!(rows.get(at), Some(ChannelRow::Thread { .. }));
+            Some((at, ChannelRow::Thread { id: th.id, name: Store::channel_label(th).into(), category, last }))
+        });
+        let (before, after) = rows.split_at(extra.as_ref().map_or(rows.len(), |(at, _)| *at));
         let mut select = None;
         let mut toggle = None;
         let mut voice_profile: Option<(discord::model::User, egui::Pos2)> = None;
@@ -2327,7 +2323,7 @@ impl RustCord {
         let dragging = self.channel_drag.is_some() || self.member_drag.is_some();
         let focused = ui.memory(|m| m.focused());
         let collect_targets = can_manage && (self.channel_drag.is_some() || ui.input(|i| i.pointer.primary_down()));
-        for row in rows[..split].iter().chain(extra.iter()).chain(&rows[split..]) {
+        for row in before.iter().chain(extra.iter().map(|(_, row)| row)).chain(after) {
             let (id, parent) = match *row {
                 ChannelRow::Channel { id, parent, .. } => (id, parent),
                 ChannelRow::Thread { id, category, .. } => (id, category),

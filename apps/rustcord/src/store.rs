@@ -1802,20 +1802,24 @@ impl Store {
         rows
     }
 
+    // Use the same label in the cache key and the row. An unnamed channel's
+    // fallback follows language and Streamer Mode. Discord blanks the names
+    // of obfuscated channels that ShowHiddenChannels puts back in the list.
+    fn sidebar_label(c: &Channel) -> std::borrow::Cow<'_, str> {
+        if let Some(name) = c.name.as_deref().filter(|n| !n.is_empty()) {
+            return name.into();
+        }
+        if c.flags & Channel::FLAG_OBFUSCATED != 0 && channel_kind::is_listed(c.kind) {
+            return if c.kind == channel_kind::GUILD_CATEGORY { "Hidden category" } else { "Hidden channel" }.into();
+        }
+        Self::channel_label(c).into()
+    }
+
     /// Fingerprint of everything [`Self::build_channel_rows`] reads for a
     /// guild: its channels and joined threads, and the permissions and
     /// settings that decide which rows show and where they sit.
     fn channel_rows_key(&self, gid: Id) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
-
-        // Hash the label RustCord actually falls back to. It can change
-        // with the language or Streamer Mode even when the channel hasn't.
-        fn label(c: &Channel) -> std::borrow::Cow<'_, str> {
-            match c.name.as_deref().filter(|n| !n.is_empty()) {
-                Some(name) => name.into(),
-                None => Store::channel_label(c).into(),
-            }
-        }
 
         let mut h = DefaultHasher::new();
         let Some(g) = self.guilds.get(&gid) else { return h.finish() };
@@ -1826,7 +1830,7 @@ impl Store {
         for c in g.channels.iter().filter_map(|id| self.channels.get(id)).filter(|c| channel_kind::is_listed(c.kind)) {
             let picked = |id| self.channel_flags.get(&id).is_some_and(|f| f & GuildNotify::CHANNEL_OPT_IN != 0);
             // A new message only reorders threads, never ordinary channels.
-            (c.id, c.guild_id, c.kind, c.parent_id, c.position, c.flags, label(c), self.is_pinned_channel(c.id),
+            (c.id, c.guild_id, c.kind, c.parent_id, c.position, c.flags, Self::sidebar_label(c), self.is_pinned_channel(c.id),
                 hide_muted && self.muted_channels.contains(&c.id), !opt_in || picked(c.id) || c.parent_id.is_some_and(picked)).hash(&mut h);
             c.permission_overwrites.len().hash(&mut h);
             for o in &c.permission_overwrites {
@@ -1836,7 +1840,7 @@ impl Store {
         // Keep iteration order for threads tied on last_message_id, just
         // like the stable sort in build_channel_rows.
         for t in self.joined_threads.iter().filter_map(|id| self.channels.get(id)).filter(|t| t.guild_id == Some(gid) && !t.archived()) {
-            (t.id, t.parent_id, t.last_message_id, label(t)).hash(&mut h);
+            (t.id, t.parent_id, t.last_message_id, Self::sidebar_label(t)).hash(&mut h);
         }
         h.finish()
     }
@@ -1860,24 +1864,13 @@ impl Store {
         for list in threads.values_mut() {
             list.sort_by_key(|c| std::cmp::Reverse(c.last_message_id.unwrap_or(c.id)));
         }
-        // A hidden channel: Vencord's ShowHiddenChannels, ported. Discord
-        // sent it with the name blanked (flag 1 << 17), so the row reads
-        // "Hidden channel" instead of the label's "Unnamed" fallback.
-        let row_name = |c: &Channel| -> Arc<str> {
-            let obfuscated = c.flags & Channel::FLAG_OBFUSCATED != 0;
-            if obfuscated && c.name.as_deref().is_none_or(str::is_empty) {
-                Arc::from(if c.kind == channel_kind::GUILD_CATEGORY { "Hidden category" } else { "Hidden channel" })
-            } else {
-                Self::channel_label(c).into()
-            }
-        };
         let row = |c: &Channel| {
-            let name = row_name(c);
+            let name = Self::sidebar_label(c).into();
             let mut out = vec![ChannelRow::Channel { id: c.id, name, kind: c.kind, parent: c.parent_id }];
             if let Some(list) = threads.get(&c.id) {
                 out.extend(list.iter().enumerate().map(|(i, t)| ChannelRow::Thread {
                     id: t.id,
-                    name: Self::channel_label(t).into(),
+                    name: Self::sidebar_label(t).into(),
                     category: c.parent_id,
                     last: i + 1 == list.len(),
                 }));
@@ -1946,7 +1939,7 @@ impl Store {
                 continue;
             }
             children.sort_by_key(order);
-            rows.push(ChannelRow::Category { id: cat.id, name: row_name(cat) });
+            rows.push(ChannelRow::Category { id: cat.id, name: Self::sidebar_label(cat).into() });
             rows.extend(children.into_iter().flat_map(&row));
         }
         rows
