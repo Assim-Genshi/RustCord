@@ -1037,7 +1037,18 @@ impl Store {
         if ch.recipients.is_empty() {
             ch.recipients = ids(&c["recipient_ids"]).into_iter().filter_map(|id| self.users.get(&id).cloned()).collect();
         }
+        self.without_me(&mut ch);
         self.channels.insert(ch.id, ch);
+    }
+
+    /// Takes you out of a DM's or group DM's people: `recipients` are the
+    /// others, and a DM is with the first of them. (A DM with nobody else in
+    /// it keeps you.)
+    fn without_me(&self, ch: &mut Channel) {
+        let Some(me) = self.me_id() else { return };
+        if ch.kind == channel_kind::GROUP_DM || ch.recipients.iter().any(|u| u.id != me) {
+            ch.recipients.retain(|u| u.id != me);
+        }
     }
 
     /// Insert or replace a guild from a READY / GUILD_CREATE payload.
@@ -1320,8 +1331,26 @@ impl Store {
         self.events.get(&guild).map_or(&[], Vec::as_slice)
     }
 
+    /// CHANNEL_UPDATE. A DM's comes with everyone in it, you too (the same
+    /// event goes to all of them), so the people already known stay, as in
+    /// Discord web: CHANNEL_RECIPIENT_ADD / _REMOVE say who joins and leaves.
+    pub fn channel_update(&mut self, v: &Value) {
+        let known = Id::from_value(&v["id"])
+            .and_then(|id| self.channels.get_mut(&id))
+            .filter(|c| c.guild_id.is_none())
+            .map(|c| (c.id, std::mem::take(&mut c.recipients)))
+            .filter(|(_, people)| !people.is_empty());
+        self.upsert_channel(v);
+        if let Some((id, people)) = known {
+            if let Some(c) = self.channels.get_mut(&id) {
+                c.recipients = people;
+            }
+        }
+    }
+
     pub fn upsert_channel(&mut self, v: &Value) {
-        let Ok(ch) = Channel::deserialize(v) else { return };
+        let Ok(mut ch) = Channel::deserialize(v) else { return };
+        self.without_me(&mut ch);
         // A thread sent with your membership of it: you're in it.
         if v["member"].is_object() && channel_kind::is_thread(ch.kind) {
             self.thread_member(ch.id, &v["member"]);
@@ -3652,6 +3681,45 @@ mod tests {
         assert_eq!(rows(&store, gid), ["general"], "a member doesn't see it");
         store.my_roles.insert(gid, vec![Id(600)]);
         assert_eq!(rows(&store, gid), ["general", "[New Category]"], "whoever made it does");
+    }
+
+    /// Discord's CHANNEL_UPDATE for a DM lists both people, you first or
+    /// second: the DM stays with the other one, whatever way it arrives.
+    #[test]
+    fn a_dm_is_never_with_yourself() {
+        let me = json!({ "id": "1", "username": "me" });
+        let pat = json!({ "id": "2", "username": "pat" });
+        let sam = json!({ "id": "3", "username": "sam" });
+        let people = |store: &Store, id: u64| store.channels[&Id(id)].recipients.iter().map(|u| u.id.0).collect::<Vec<_>>();
+        let mut store = Store::default();
+        store.load_ready(&json!({
+            "user": me, "users": [me, pat, sam],
+            "private_channels": [
+                { "id": "100", "type": 1, "recipient_ids": ["2"] },
+                { "id": "101", "type": 3, "recipient_ids": ["1", "2", "3"] },
+            ],
+        }));
+        assert_eq!(people(&store, 101), [2, 3]);
+
+        // A known DM: its people stay, the rest is taken.
+        store.channel_update(&json!({ "id": "100", "type": 1, "recipients": [me, pat], "last_message_id": "900" }));
+        assert_eq!(people(&store, 100), [2]);
+        assert_eq!(store.channel_name(Id(100)), "pat");
+        assert_eq!(store.channels[&Id(100)].last_message_id, Some(Id(900)));
+        // Without its people, too.
+        store.channel_update(&json!({ "id": "100", "type": 1 }));
+        assert_eq!(people(&store, 100), [2]);
+
+        // A group: renamed, then someone leaves it.
+        store.channel_update(&json!({ "id": "101", "type": 3, "name": "Trio", "recipients": [me, pat, sam] }));
+        assert_eq!((people(&store, 101), store.channel_name(Id(101))), (vec![2, 3], "Trio".to_string()));
+        store.group_recipient(&json!({ "channel_id": "101", "user": sam }), false);
+        assert_eq!(people(&store, 101), [2]);
+
+        // One not known yet, by either event.
+        store.channel_update(&json!({ "id": "102", "type": 1, "recipients": [me, sam] }));
+        store.upsert_channel(&json!({ "id": "103", "type": 1, "recipients": [pat, me] }));
+        assert_eq!((people(&store, 102), people(&store, 103)), (vec![3], vec![2]));
     }
 
     /// A friend nickname names them in DMs and group DMs (channel names,

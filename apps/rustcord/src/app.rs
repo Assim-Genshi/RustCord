@@ -2718,7 +2718,11 @@ impl RustCord {
                 self.social_check();
             }
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" => {
-                self.store.upsert_channel(&d);
+                if name == "CHANNEL_UPDATE" {
+                    self.store.channel_update(&d);
+                } else {
+                    self.store.upsert_channel(&d);
+                }
                 if d["type"].as_u64() == Some(u64::from(discord::model::channel_kind::GROUP_DM)) {
                     self.social_check();
                 }
