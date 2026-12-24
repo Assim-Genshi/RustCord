@@ -3137,7 +3137,10 @@ impl RustCord {
         // Discord's chat scrollbar: a 16 px gutter holding an 8 px rounded track
         // (faint, only over a client theme) and a thumb that shows while the
         // pointer is over the chat. The style is put back for the messages.
-        let list_style = ui.style().clone();
+        let mut list_style = ui.style().clone();
+        // The chat draws its own selection (selection.rs), across every piece
+        // of a message and from the empty space beside it.
+        list_style.interaction.selectable_labels = false;
         {
             let hovered = ui.rect_contains_pointer(ui.max_rect());
             let thumb = t.scrollbar_thumb();
@@ -3182,6 +3185,7 @@ impl RustCord {
         // (History a jump loaded doesn't follow the bottom: newer pages are
         // put below it as you scroll down to them. Nor does a pass that
         // scrolls to a message focused with the keyboard.)
+        super::selection::begin_frame(ui.ctx());
         let scroll = message_scroll_area(ch, !restore_ready && !jump_pending && !cm.newer && !self.msg_focus.reveal.get())
             .show_viewport(ui, |ui, viewport| {
                 ui.set_style(list_style.clone());
@@ -3602,6 +3606,7 @@ impl RustCord {
                 if at_bottom && before.is_none_or(|h| (h - content_h).abs() > 0.5) {
                     ui.ctx().request_discard("chat height changed");
                 }
+                super::selection::finish(ui, ch.0, list_rect);
             });
         // Rows above what you're reading changed height (older messages
         // added, a picture loaded): move the scroll position by as much, now,
@@ -6184,6 +6189,7 @@ impl RustCord {
         // would take it), for the caller to put it on its own line.
         let edited = self.edited_suffix.take();
         let last = blocks.len().saturating_sub(1);
+        let render_key = egui::Id::new((m.id.0, text)).value();
         let edited_inline = edited && matches!(blocks.last(), Some(Block::Line { inlines, .. }) if !inlines.is_empty());
         for (block_index, block) in blocks.iter().enumerate() {
             let first_block = block_index == 0;
@@ -6206,7 +6212,8 @@ impl RustCord {
                             // the window (50vw), border and padding included.
                             ui.set_width(((ui.available_width() + 16.0) * 0.9).min(ui.ctx().screen_rect().width() * 0.5) - 16.0);
                             let job = code_job(t, &lang, &code, 18.0, Some(ui.available_width()));
-                            ui.add(Label::new(job).wrap());
+                            let id = egui::Id::new(("message_code", m.id.0, block_index, &code));
+                            super::selection::text_label(ui, job, id, m.id.0, None, true);
                         });
                 }
                 Block::Line { kind, inlines } => {
@@ -6250,7 +6257,7 @@ impl RustCord {
                                 ui.spacing_mut().item_spacing.x = 0.0;
                                 let (r, _) = ui.allocate_exact_size(vec2(4.0, lh.unwrap_or((size * 1.375).round())), Sense::hover());
                                 ui.add_space(12.0);
-                                self.inline_row(ui, m, inlines, size, emoji_size, lh, color, forced, heading, actions);
+                                self.inline_row(ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, forced, heading, actions);
                                 r
                             });
                             let bar = Rect::from_min_max(row.inner.min, pos2(row.inner.right(), row.response.rect.bottom()));
@@ -6282,12 +6289,12 @@ impl RustCord {
                                         ui.painter().rect_filled(Rect::from_center_size(mc, vec2(4.6, 4.6)), 0.0, color);
                                     }
                                 }
-                                self.inline_row(ui, m, inlines, size, emoji_size, lh, color, forced, heading, actions);
+                                self.inline_row(ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, forced, heading, actions);
                             });
                             // Discord: 22 px lines, 26 px apart.
                             ui.add_space(if lh.is_some() { 4.0 } else { 1.0 });
                         }
-                        _ => self.inline_row(ui, m, inlines, size, emoji_size, lh, color, forced, heading, actions),
+                        _ => self.inline_row(ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, forced, heading, actions),
                     }
                     if heading {
                         ui.add_space(6.0);
@@ -6395,6 +6402,8 @@ impl RustCord {
         &self,
         ui: &mut Ui,
         m: &Message,
+        block_index: usize,
+        render_key: u64,
         inlines: &[Inline],
         size: f32,
         emoji_size: f32,
@@ -6408,7 +6417,7 @@ impl RustCord {
         let row = ui.horizontal_wrapped(|ui| {
             // Lines 22 px apart at Discord's 16 px (its 1.375 line height).
             ui.spacing_mut().item_spacing = vec2(0.0, if lh.is_some() { 0.0 } else if size >= text_px() { 3.0 } else { 2.0 });
-            for inline in inlines {
+            for (inline_index, inline) in inlines.iter().enumerate() {
                 match inline {
                     Inline::Text(text, st) => {
                         let strong = st.bold || heading;
@@ -6497,7 +6506,9 @@ impl RustCord {
                             }
                             continue;
                         }
-                        ui.label(rt);
+                        let id = egui::Id::new(("message_text", m.id.0, block_index, inline_index, text));
+                        let line = egui::Id::new((render_key, block_index)).value();
+                        super::selection::text_label(ui, rt, id, m.id.0, Some(line), false);
                     }
                     Inline::Link { text, url, style } if style.spoiler.is_some_and(|k| !self.spoiler_shown((m.id, k))) => {
                         // A link inside a hidden spoiler is hidden with it.
