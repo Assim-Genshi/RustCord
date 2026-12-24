@@ -380,7 +380,7 @@ impl RustCord {
         mesh.add_triangle(1, 2, 3);
         ui.painter().add(egui::Shape::mesh(mesh));
         if let Some(url) = p.banner_url() {
-            super::paint_cover(ui, banner, &url, top);
+            super::paint_cover(ui, banner, &super::anim(&url), top);
         }
         // Icon: rounded square with a ring, over the banner's edge.
         let icon = Rect::from_min_size(pos2(banner.left() + 16.0, banner.bottom() - 36.0), vec2(64.0, 64.0));

@@ -1365,6 +1365,12 @@ fn theme_overlay_shapes(ctx: &egui::Context, rect: Rect, rounding: f32, overlay:
     Some(vec![egui::Shape::mesh(mesh), egui::Shape::rect_filled(rect, rounding, overlay)])
 }
 
+/// A server's icon to draw: its animated GIF through the shared animation
+/// player while animations play, its still PNG otherwise.
+pub fn guild_icon_uri(guild: &discord::model::Guild, size: u32) -> Option<String> {
+    guild.icon_animated_url(size).map(|url| anim(&url))
+}
+
 /// A user's avatar to draw: an animated one plays while `playing` (Discord
 /// plays them on hover, and always in profiles), still otherwise.
 pub fn avatar_uri(user: &discord::model::User, size: u32, playing: bool) -> String {

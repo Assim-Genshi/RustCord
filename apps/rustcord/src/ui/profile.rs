@@ -3925,7 +3925,7 @@ impl RustCord {
                 ui.painter().rect_filled(row, 4.0, overlay(0.12));
             }
             let icon_rect = Rect::from_min_size(pos2(row.left() + 4.0, row.top() + 4.0), vec2(40.0, 40.0));
-            match gs.guild.icon_url(80) {
+            match super::guild_icon_uri(&gs.guild, 80) {
                 Some(u) => egui::Image::new(u).rounding(12.0).paint_at(ui, icon_rect),
                 None => {
                     ui.painter().rect_filled(icon_rect, 12.0, overlay(0.16));
