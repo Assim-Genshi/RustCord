@@ -402,6 +402,21 @@ fn replace_free_query(text: &str, start: usize, query: &str, label: &str) -> (St
     (chars.into_iter().collect(), caret)
 }
 
+/// What a pick goes in the text as: `label` ("#general"), remembered in
+/// `named` with its `mention`, or the mention itself when another of that name
+/// is in the text already.
+fn name_picked(named: &mut Vec<(char, String, String)>, label: &str, mention: String) -> String {
+    let mut chars = label.trim_end().chars();
+    let (Some(sigil), name) = (chars.next(), chars.as_str().to_string()) else { return mention };
+    if !matches!(sigil, '@' | '#') || named.iter().any(|(s, n, m)| *s == sigil && n.eq_ignore_ascii_case(&name) && *m != mention) {
+        return mention;
+    }
+    if !named.iter().any(|(s, n, _)| *s == sigil && *n == name) {
+        named.push((sigil, name, mention));
+    }
+    label.to_string()
+}
+
 /// The list's title over an option's values: "Options", or "Options
 /// matching …" once something is typed.
 fn options_title(typed: &str) -> String {
@@ -505,10 +520,21 @@ impl RustCord {
         let defs = Self::command_defs(d);
         let Some(def) = defs.iter().find(|def| name(def) == opt.name) else { return };
         // (An empty pill is only wrong once Enter is pressed.)
-        let error = if opt.pick.is_none() && opt.text.trim().is_empty() { None } else { check(def, Some(opt), &self.command_lookup(ch)).err() };
+        let sent = self.option_sent(d, def, opt);
+        let error = if opt.pick.is_none() && opt.text.trim().is_empty() { None } else { check(def, Some(sent.as_ref().unwrap_or(opt)), &self.command_lookup(ch)).err() };
         if let Some(d) = self.compose.command.as_mut() {
             d.options[i].error = error;
         }
+    }
+
+    /// A text option as it's sent, its names made mentions as in a message (a
+    /// mention can be longer than the name, or shorter). None for one that
+    /// goes as typed: a built-in's message gets its mentions as it's sent, but
+    /// /msg's is sent where this channel's names mean nothing.
+    fn option_sent(&self, d: &CommandDraft, def: &Value, opt: &CommandOption) -> Option<CommandOption> {
+        let as_typed = d.cmd["builtin"].as_bool() == Some(true) && d.cmd["name"] != "msg";
+        (!as_typed && opt.pick.is_none() && is_free_text(def))
+            .then(|| CommandOption { name: opt.name.clone(), text: self.resolve_picked(&opt.text, &opt.named, d.channel), ..Default::default() })
     }
 
     /// Enter: every option checked; the command goes, or the caret goes to
@@ -517,9 +543,6 @@ impl RustCord {
         let Some(d) = self.compose.command.as_ref().filter(|d| d.channel == ch) else { return };
         let defs = Self::command_defs(d);
         let look = self.command_lookup(ch);
-        // (A built-in's message gets its mentions as it's sent; /msg's is sent
-        // where this channel's names mean nothing.)
-        let mentions = d.cmd["builtin"].as_bool() != Some(true) || d.cmd["name"] == "msg";
         let mut values: Vec<(String, Value)> = Vec::new();
         let mut wrong: Option<(String, String)> = None;
         for def in &defs {
@@ -528,17 +551,8 @@ impl RustCord {
                 values.push((name(def).to_string(), v));
                 continue;
             }
-            match check(def, opt, &look) {
-                // (Names in free text become mentions, as in a message.)
-                Ok(Some(Value::String(text))) if mentions && is_free_text(def) => {
-                    let text = self.resolve_mentions(&text, ch);
-                    // (A mention can be longer than the name it was typed as.)
-                    if let Some(e) = bad_length(def, &text) {
-                        wrong = Some((name(def).to_string(), e));
-                        break;
-                    }
-                    values.push((name(def).to_string(), json!(text)));
-                }
+            let sent = opt.and_then(|o| self.option_sent(d, def, o));
+            match check(def, sent.as_ref().or(opt), &look) {
                 Ok(Some(v)) => values.push((name(def).to_string(), v)),
                 Ok(None) => {}
                 Err(e) => {
@@ -1149,15 +1163,16 @@ impl RustCord {
                     // A plain text option: put "@name" / "#name" in its text,
                     // in place of what was typed after the sigil. (It goes
                     // out as a mention: see `submit_command`.)
-                    let label = match &row {
-                        Row::Member { id, .. } => self.picked_person(*id, ch).unwrap_or_else(|| format!("<@{id}>")),
+                    let (label, mention) = match &row {
+                        Row::Member { id, .. } => (self.picked_person(*id, ch).unwrap_or_default(), format!("<@{id}>")),
                         // (The role everyone has is named "@everyone" itself.)
-                        Row::Role { name, .. } if name == "@everyone" => name.clone(),
-                        Row::Role { id, .. } => self.name_or_mention(&picked.label, format!("<@&{id}>"), ch),
-                        Row::Channel { id, .. } => self.name_or_mention(&picked.label, format!("<#{id}>"), ch),
-                        _ => picked.label.clone(),
+                        Row::Role { name, .. } if name == "@everyone" => (name.clone(), name.clone()),
+                        Row::Role { id, .. } => (picked.label.clone(), format!("<@&{id}>")),
+                        Row::Channel { id, .. } => (picked.label.clone(), format!("<#{id}>")),
+                        _ => return,
                     };
                     let opt = &mut d.options[i];
+                    let label = name_picked(&mut opt.named, &label, mention);
                     let (text, new_caret) = replace_free_query(&opt.text, *start, query, &label);
                     opt.text = text;
                     opt.pick = None;
@@ -1770,6 +1785,18 @@ mod tests {
         assert!(!is_free_text(&json!({ "type": 6 })));
         // A built-in's name or reason goes as typed.
         assert!(!is_free_text(&json!({ "type": 3, "literal": true })));
+    }
+
+    #[test]
+    fn a_picked_name_keeps_whose_it_is() {
+        let mut named = Vec::new();
+        assert_eq!(name_picked(&mut named, "#general", "<#1>".into()), "#general");
+        assert_eq!(name_picked(&mut named, "#general", "<#1>".into()), "#general");
+        assert_eq!(name_picked(&mut named, "#general", "<#2>".into()), "<#2>", "another of the same name");
+        assert_eq!(name_picked(&mut named, "@general ", "<@3>".into()), "@general ");
+        assert_eq!(name_picked(&mut named, "", "<@4>".into()), "<@4>");
+        assert_eq!(name_picked(&mut named, "<@5> ", "<@5>".into()), "<@5>");
+        assert_eq!(named, [('#', "general".to_string(), "<#1>".to_string()), ('@', "general".to_string(), "<@3>".to_string())]);
     }
 
     #[test]

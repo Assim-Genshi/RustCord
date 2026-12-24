@@ -2107,7 +2107,8 @@ impl RustCord {
         // The row it's over (none beside the list, or above or below what of it
         // shows). Categories move as blocks (header + channels) and only land
         // next to other categories.
-        let target = if !ui.clip_rect().expand2(vec2(24.0, 0.0)).contains(pos) {
+        let clip = ui.clip_rect();
+        let target = if !clip.contains(pos) {
             None
         } else if is_cat {
             let mut blocks: Vec<(Rect, Id, bool)> = Vec::new();
@@ -2125,7 +2126,7 @@ impl RustCord {
         } else {
             targets
                 .iter()
-                .filter(|(_, id, _)| *id != dragged)
+                .filter(|(r, id, _)| *id != dragged && clip.intersects(*r))
                 .filter(|(r, _, _)| (r.top() - 6.0..=r.bottom() + 6.0).contains(&pos.y))
                 .min_by(|a, b| (a.0.center().y - pos.y).abs().total_cmp(&(b.0.center().y - pos.y).abs()))
                 .copied()
@@ -2454,8 +2455,12 @@ impl RustCord {
                 if on_row && focus_moved && (rect.bottom() <= view.top() || rect.top() >= view.bottom()) {
                     ui.scroll_to_rect(rect, None);
                 }
-                focus_here = on_row
-                    || (voice && self.store.voice.get(&id).is_some_and(|users| users.iter().any(|u| f == row_id.with(*u) || f == row_id.with(("avatar", *u)) || f == row_id.with(("live", *u)))));
+                let on_avatar = layout.avatars && self.store.voice.get(&id).is_some_and(|users| users.iter().any(|u| f == row_id.with(("avatar", *u))));
+                let bottom = top + layout.height;
+                if on_avatar && focus_moved && (bottom <= view.top() || bottom - super::dense(32.0) >= view.bottom()) {
+                    ui.scroll_to_rect(rect.with_max_y(bottom), None);
+                }
+                focus_here = on_row || on_avatar || (voice && self.store.voice.get(&id).is_some_and(|users| users.iter().any(|u| f == row_id.with(*u) || f == row_id.with(("live", *u)))));
             }
             if offscreen && !focus_here && !read_out {
                 ui.add_space(layout.height);
@@ -2469,6 +2474,7 @@ impl RustCord {
                     let collapsed = self.collapsed.contains(id);
                     let (r, resp) = sidebar_slot(ui, row_id, 24.0, Sense::click());
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    super::a11y(&resp, egui::WidgetType::CollapsingHeader, name);
                     let resp = if can_manage { resp.interact(Sense::drag()) } else { resp };
                     if can_manage && drag_began(ui, &resp) {
                         drag_start = Some(*id);
@@ -2678,6 +2684,7 @@ impl RustCord {
                                 }
                                 let name = user.map(|u| crate::streamer::name(u).into_owned()).unwrap_or_default();
                                 let resp = ui.interact(av, row_id.with(("avatar", uid)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                super::a11y(&resp, egui::WidgetType::Button, &name);
                                 paint_avatar(ui, av, user.map(|u| u.avatar_or_default(48)), &name);
                                 if self.is_speaking(uid) {
                                     ui.painter().circle_stroke(av.center(), 13.0, Stroke::new(2.0_f32, Color32::from_rgb(0x23, 0xa5, 0x5a)));
@@ -2716,6 +2723,7 @@ impl RustCord {
                             let uname = nick.or_else(|| user.as_ref().map(|u| crate::streamer::name(u).into_owned())).unwrap_or_default();
                             let (r, vresp) = sidebar_slot(ui, row_id.with(uid), super::dense(32.0), Sense::click());
                             let vresp = vresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            super::a11y(&vresp, egui::WidgetType::Button, &uname);
                             let vresp = if movable { vresp.interact(Sense::drag()) } else { vresp };
                             if movable && drag_began(ui, &vresp) {
                                 member_drag_start = Some((uid, *id));

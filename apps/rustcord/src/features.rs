@@ -352,6 +352,9 @@ pub struct CommandOption {
     pub name: String,
     /// What's typed in the pill.
     pub text: String,
+    /// The people, roles and channels picked into the text: "@" or "#", the
+    /// name that stands there and the mention it goes out as.
+    pub named: Vec<(char, String, String)>,
     /// What a pick from the suggestions stands for. Typed text goes with it.
     pub pick: Option<OptionPick>,
     /// Why the option's value can't be sent (checked when the caret leaves it).
