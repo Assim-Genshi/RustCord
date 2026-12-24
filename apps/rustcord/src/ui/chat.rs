@@ -916,9 +916,7 @@ fn reactors_tag(msg: Id, emoji: &ReactionEmoji, count: u32, burst: bool) -> Stri
 }
 
 fn local_day(ts: &str) -> Option<chrono::NaiveDate> {
-    chrono::DateTime::parse_from_rfc3339(ts)
-        .ok()
-        .map(|d| d.with_timezone(&chrono::Local).date_naive())
+    chrono::DateTime::parse_from_rfc3339(ts).ok().and_then(|d| crate::dates::local_date(d.timestamp()))
 }
 
 /// What an image attachment shows at most `max_w` wide, and at what size:

@@ -2002,6 +2002,23 @@ impl RustCord {
                 self.backend.send(Command::Logout { done: None });
                 self.login_ended("http: Discord refused the session's login");
             }
+            Event::CachedMessages { channel, list } => {
+                let mut applied = false;
+                if let Some(list) = list {
+                    if let Some(cm) = self.store.messages.get_mut(&channel) {
+                        if !cm.loaded && cm.list.is_empty() {
+                            cm.list = list;
+                            cm.loaded = true;
+                            cm.from_cache = true;
+                            cm.has_more = true;
+                            applied = true;
+                        }
+                    }
+                }
+                if applied && self.scans_here(channel) {
+                    self.ask_loaded_scans(channel);
+                }
+            }
             Event::Messages { channel, page, result } => match result {
                 Ok(msgs) => {
                     // History has no member objects: ask the gateway for the
@@ -4279,17 +4296,15 @@ impl RustCord {
             return;
         }
         if !cm.loaded || cm.stale {
-            // Show the page you saw last time straight away (from disk) while
-            // the fresh one loads; the fresh page then replaces it.
+            // Show the page you saw last time (read from disk in the
+            // background, never on this thread) while the fresh one loads;
+            // the fresh page then replaces it.
+            cm.loading = true;
             if !cm.loaded && cm.list.is_empty() && !self.demo {
-                if let Some(cached) = self.account.and_then(|a| crate::cache::load_messages(a, channel)) {
-                    cm.list = cached;
-                    cm.loaded = true;
-                    cm.from_cache = true;
-                    cm.has_more = true;
+                if let Some(account) = self.account {
+                    self.backend.send(Command::LoadCachedMessages { account, channel });
                 }
             }
-            cm.loading = true;
             self.backend.send(Command::FetchMessages { channel, page: Page::Latest });
         }
     }
