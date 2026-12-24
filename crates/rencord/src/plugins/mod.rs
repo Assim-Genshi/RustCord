@@ -33,6 +33,7 @@ mod text_replace;
 pub mod translate;
 pub mod ui_plugins;
 mod unindent;
+pub mod usrbg;
 pub mod view_profile_picture;
 pub mod vencord_ui;
 pub mod voice_chat_double_click;
@@ -69,6 +70,7 @@ pub use text_replace::TextReplace;
 pub use translate::Translate;
 pub use ui_plugins::{CallTimer, Dock, ReadAllNotificationsButton, ShowMeYourName, TypingIndicator, TypingTweaks};
 pub use unindent::Unindent;
+pub use usrbg::Usrbg;
 pub use view_profile_picture::ViewProfilePicture;
 pub use vencord_ui::{
     CharacterCounter, CopyFileContents, FriendsSince, ImageFilename, RelationshipNotifier, ReplyTimestamp, ServerListIndicators, ShowTimeoutDuration,
@@ -140,6 +142,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(StaffTag),
         Box::new(ServerDetails),
         Box::new(ViewProfilePicture),
+        Box::new(Usrbg),
         Box::new(CharacterCounter),
         Box::new(CopyFileContents),
         Box::new(FriendsSince),
