@@ -384,9 +384,10 @@ fn choice_score(name: &str, q: &str) -> Option<u8> {
     Some(score)
 }
 
-/// An option that takes any text: no list of its own to pick from.
+/// An option that takes any text: no list of its own to pick from, and not a
+/// built-in's name or reason ([`super::compose_tools`]), which goes as typed.
 fn is_free_text(def: &Value) -> bool {
-    kind(def) == STRING && def["autocomplete"].as_bool() != Some(true) && def["choices"].as_array().is_none_or(Vec::is_empty)
+    kind(def) == STRING && def["literal"].as_bool() != Some(true) && def["autocomplete"].as_bool() != Some(true) && def["choices"].as_array().is_none_or(Vec::is_empty)
 }
 
 /// A plain text option's pick: `text[start..]` is "@query" or "#query" at
@@ -516,6 +517,9 @@ impl RustCord {
         let Some(d) = self.compose.command.as_ref().filter(|d| d.channel == ch) else { return };
         let defs = Self::command_defs(d);
         let look = self.command_lookup(ch);
+        // (A built-in's message gets its mentions as it's sent; /msg's is sent
+        // where this channel's names mean nothing.)
+        let mentions = d.cmd["builtin"].as_bool() != Some(true) || d.cmd["name"] == "msg";
         let mut values: Vec<(String, Value)> = Vec::new();
         let mut wrong: Option<(String, String)> = None;
         for def in &defs {
@@ -526,7 +530,15 @@ impl RustCord {
             }
             match check(def, opt, &look) {
                 // (Names in free text become mentions, as in a message.)
-                Ok(Some(Value::String(text))) if is_free_text(def) => values.push((name(def).to_string(), json!(self.resolve_mentions(&text, ch)))),
+                Ok(Some(Value::String(text))) if mentions && is_free_text(def) => {
+                    let text = self.resolve_mentions(&text, ch);
+                    // (A mention can be longer than the name it was typed as.)
+                    if let Some(e) = bad_length(def, &text) {
+                        wrong = Some((name(def).to_string(), e));
+                        break;
+                    }
+                    values.push((name(def).to_string(), json!(text)));
+                }
                 Ok(Some(v)) => values.push((name(def).to_string(), v)),
                 Ok(None) => {}
                 Err(e) => {
@@ -1138,11 +1150,15 @@ impl RustCord {
                     // in place of what was typed after the sigil. (It goes
                     // out as a mention: see `submit_command`.)
                     let label = match &row {
-                        Row::Member { id, .. } => self.picked_person(*id, ch),
-                        _ => None,
+                        Row::Member { id, .. } => self.picked_person(*id, ch).unwrap_or_else(|| format!("<@{id}>")),
+                        // (The role everyone has is named "@everyone" itself.)
+                        Row::Role { name, .. } if name == "@everyone" => name.clone(),
+                        Row::Role { id, .. } => self.name_or_mention(&picked.label, format!("<@&{id}>"), ch),
+                        Row::Channel { id, .. } => self.name_or_mention(&picked.label, format!("<#{id}>"), ch),
+                        _ => picked.label.clone(),
                     };
                     let opt = &mut d.options[i];
-                    let (text, new_caret) = replace_free_query(&opt.text, *start, query, label.as_ref().unwrap_or(&picked.label));
+                    let (text, new_caret) = replace_free_query(&opt.text, *start, query, &label);
                     opt.text = text;
                     opt.pick = None;
                     opt.error = None;
@@ -1752,6 +1768,8 @@ mod tests {
         assert!(!is_free_text(&json!({ "type": 3, "autocomplete": true })));
         assert!(!is_free_text(&json!({ "type": 3, "choices": [{ "name": "@home", "value": "home" }] })));
         assert!(!is_free_text(&json!({ "type": 6 })));
+        // A built-in's name or reason goes as typed.
+        assert!(!is_free_text(&json!({ "type": 3, "literal": true })));
     }
 
     #[test]

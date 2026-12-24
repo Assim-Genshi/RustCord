@@ -238,6 +238,8 @@ impl RustCord {
             let kind = if voice { 2 } else { 0 };
             admin.push(item(None, crate::i18n::tr(if voice { "Create Voice Channel" } else { "Create Text Channel" }), ChannelAct::Create(kind)));
             admin.push(Row::Item { glyph: None, label: "Delete Channel".into(), sub: None, act: ChannelAct::Delete, danger: true, enabled: true });
+        } else if self.channel_has_integrations(c) {
+            admin.push(item(None, "Edit Channel", ChannelAct::Edit));
         }
 
         Some(join_groups([read, favorites, actions, voice_rows, notify, move_to, admin, unfavorite, copy]))

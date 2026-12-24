@@ -916,6 +916,30 @@ impl VoiceToggles {
     }
 }
 
+/// When the member searches of "@" lists and pickers go to the gateway,
+/// which ends a session that sends more than 120 messages a minute.
+#[derive(Default)]
+struct MemberSearch {
+    /// When the last one went, or the waiting one will.
+    slot: Option<tokio::time::Instant>,
+    waiting: Option<tokio::task::AbortHandle>,
+}
+
+impl MemberSearch {
+    const GAP: std::time::Duration = std::time::Duration::from_millis(500);
+
+    /// When a search asked for at `now` goes (it takes the waiting one's place).
+    fn at(&mut self, now: tokio::time::Instant) -> tokio::time::Instant {
+        let at = match self.slot {
+            Some(slot) if slot > now => slot,
+            Some(slot) => now.max(slot + Self::GAP),
+            None => now,
+        };
+        self.slot = Some(at);
+        at
+    }
+}
+
 async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     load_client_identity();
     #[cfg(windows)]
@@ -932,6 +956,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     let mut em = base.clone();
     let mut http = Http::new(None);
     let mut gateway: Option<UnboundedSender<GatewayCommand>> = None;
+    let mut member_search = MemberSearch::default();
     let mut registry: Option<JoinHandle<()>> = None;
     // The voice call, and where you are (to resend op 4 on mute / deafen).
     let mut call: Option<voice::VoiceHandle> = None;
@@ -1969,12 +1994,29 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     None => em.emit(Event::Stream(gen, voice::StreamEvent::Disconnected { reason: Some("you're not connected to voice".into()) })),
                 }
             }
+            // One search per letter typed soon adds up to more than the gateway
+            // takes: those that follow quickly wait, and only the last goes.
             Command::SearchMembers { guild, query } => {
                 if let Some(g) = &gateway {
-                    let _ = g.send(GatewayCommand::Send(serde_json::json!({
+                    let search = GatewayCommand::Send(serde_json::json!({
                         "op": 8,
                         "d": { "guild_id": guild.to_string(), "query": query, "limit": 25, "presences": false }
-                    })));
+                    }));
+                    if let Some(waiting) = member_search.waiting.take() {
+                        waiting.abort();
+                    }
+                    let now = tokio::time::Instant::now();
+                    let at = member_search.at(now);
+                    if at == now {
+                        let _ = g.send(search);
+                    } else {
+                        let g = g.clone();
+                        let wait = tokio::spawn(async move {
+                            tokio::time::sleep_until(at).await;
+                            let _ = g.send(search);
+                        });
+                        member_search.waiting = Some(wait.abort_handle());
+                    }
                 }
             }
             Command::RequestMembers { guild, users } => {
@@ -2556,6 +2598,20 @@ mod tests {
         let at = toggles.deadline().unwrap();
         assert!(toggles.send_now(at));
         assert_eq!(toggles.deadline(), None);
+    }
+
+    #[test]
+    fn member_searches_never_outrun_the_gateway() {
+        let mut search = super::MemberSearch::default();
+        let gap = super::MemberSearch::GAP;
+        let start = tokio::time::Instant::now();
+        assert_eq!(search.at(start), start, "the first goes at once");
+        // Letters typed meanwhile share one place, which doesn't move away.
+        for ms in [50, 150, 400] {
+            assert_eq!(search.at(start + std::time::Duration::from_millis(ms)), start + gap);
+        }
+        assert_eq!(search.at(start + gap + std::time::Duration::from_millis(10)), start + gap * 2);
+        assert_eq!(search.at(start + gap * 9), start + gap * 9);
     }
 
     /// The start of what GitHub Pages answers for a mistyped link.

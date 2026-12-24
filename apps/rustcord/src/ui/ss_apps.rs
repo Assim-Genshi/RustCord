@@ -173,7 +173,7 @@ fn card(ui: &mut Ui, t: &Theme, glyph: &str, name: &str, sub: &str, button: Opti
 impl RustCord {
     /// Whether this channel's settings have an Integrations page for you: it
     /// can have webhooks, and you may manage them.
-    pub(super) fn channel_has_integrations(&self, ch: &discord::model::Channel) -> bool {
+    pub(in crate::ui) fn channel_has_integrations(&self, ch: &discord::model::Channel) -> bool {
         WEBHOOK_KINDS.contains(&ch.kind) && self.store.channel_perms(ch).is_some_and(|p| p & super::MANAGE_WEBHOOKS != 0)
     }
 

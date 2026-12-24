@@ -510,21 +510,22 @@ const UDP_OUTAGE: Duration = Duration::from_secs(10);
 #[derive(Default)]
 pub(crate) struct UdpFailures(Option<Instant>);
 impl UdpFailures {
+    /// Whether the packet went out.
     pub(crate) fn send(
         &mut self,
         socket: &UdpSocket,
         data: &[u8],
         outage: &'static str,
-    ) -> Result<(), &'static str> {
+    ) -> Result<bool, &'static str> {
         if socket.try_send(data).is_ok() {
             self.0 = None;
-            return Ok(());
+            return Ok(true);
         }
         let now = Instant::now();
         if now.duration_since(*self.0.get_or_insert(now)) >= UDP_OUTAGE {
             return Err(outage);
         }
-        Ok(())
+        Ok(false)
     }
 }
 /// Receive errors that describe one lost or rejected datagram rather than a dead socket.
@@ -548,7 +549,7 @@ pub(crate) fn udp_keepalive(
     *sequence = sequence.wrapping_add(1);
     let mut packet = [0x13, 0x37, 0xca, 0xfe, 0, 0, 0, 0];
     packet[4..].copy_from_slice(&sequence.to_le_bytes());
-    failures.send(socket, &packet, "Voice UDP keepalive failed")
+    failures.send(socket, &packet, "Voice UDP keepalive failed").map(drop)
 }
 pub(crate) fn number(data: &Value, key: &str) -> Result<u64, &'static str> {
     data[key].as_u64().ok_or("Malformed voice signaling field")
@@ -992,10 +993,11 @@ pub(crate) async fn run(
                 }
                 for packet in outgoing.next_batch(now, rate.target) {
                     let sealed = crypto.seal(&packet.header, &packet.payload)?;
-                    udp_failures.send(socket, &sealed, "Camera UDP send failed")?;
-                    sent_video.sent(packet.payload.len());
-                    if let Some(video) = &video {
-                        video.stats.bytes(sealed.len());
+                    if udp_failures.send(socket, &sealed, "Camera UDP send failed")? {
+                        sent_video.sent(packet.payload.len());
+                        if let Some(video) = &video {
+                            video.stats.bytes(sealed.len());
+                        }
                     }
                     if rtx_ssrc != 0 {
                         history.remember(packet, now);
@@ -1221,6 +1223,7 @@ pub(crate) async fn run(
                     history.clear();
                     outgoing_keyframe = false;
                     awaiting_keyframe = true;
+                    sent_video.restarted();
                     if video_announced {
                         video_announced = false;
                         json_send(&mut ws, json!({"op":12,"d":{"audio_ssrc":ssrc,"video_ssrc":0,"rtx_ssrc":0,"streams":[]}})).await?;
@@ -1320,11 +1323,12 @@ pub(crate) async fn run(
                     };
                     let header = rtp_header(sequence, timestamp, ssrc);
                     let wire = encryption.as_mut().ok_or("Missing voice transport key")?.seal(&header, &data)?;
-                    if let Some(socket) = &udp {
-                        udp_failures.send(socket, &wire, "Voice UDP send failed")?;
+                    if let Some(socket) = &udp
+                        && udp_failures.send(socket, &wire, "Voice UDP send failed")?
+                    {
+                        sent_audio.captured((now - crate::capture::AGE).into_std(), timestamp);
+                        sent_audio.sent(data.len());
                     }
-                    sent_audio.captured((now - crate::capture::AGE).into_std(), timestamp);
-                    sent_audio.sent(data.len());
                     sequence = sequence.wrapping_add(1);
                     if !active && silence == 0 {
                         json_send(&mut ws, speaking(false, ssrc)).await?;

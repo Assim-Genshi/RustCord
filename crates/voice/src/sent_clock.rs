@@ -51,6 +51,11 @@ impl SentClock {
     pub fn captured(&mut self, captured: Instant, timestamp: u32) {
         self.last = Some((captured, timestamp));
     }
+    /// Something else is sent on this track from here on (another camera), counting time
+    /// from a start of its own: nothing is reported until its first picture.
+    pub fn restarted(&mut self) {
+        self.last = None;
+    }
     /// One packet went out, with `payload` bytes after its header.
     pub fn sent(&mut self, payload: usize) {
         self.packets = self.packets.wrapping_add(1);
@@ -103,6 +108,8 @@ mod tests {
         assert_eq!(number(&body[8..12]), 12_000 - 960);
         assert_eq!((number(&body[12..16]), number(&body[16..])), (2, 160));
         assert!(sound.report(7, &clock, start + FRESH + Duration::from_millis(1)).is_none(), "silent for a while");
+        sound.restarted();
+        assert!(sound.report(7, &clock, start).is_none(), "another source, nothing of it sent");
     }
 
     /// What a viewer reads from two reports puts a sound and a picture captured together at

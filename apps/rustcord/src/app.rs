@@ -1247,6 +1247,7 @@ impl RustCord {
             profile_invites: Vec::new(),
         };
 
+        crate::ui::sidebar::keep_selections(&app.ctx, &app.last_channel);
         app.restore_theme();
         // The Spotify controller was an experiment before it became the
         // SpotifyControls plugin: whoever had it on keeps it.
@@ -1441,6 +1442,7 @@ impl RustCord {
     /// categories, where it was), or start fresh.
     fn apply_nav(&mut self, nav: Option<crate::features::NavState>) {
         self.last_channel = nav.as_ref().map(|n| n.last_channel.iter().copied().collect()).unwrap_or_default();
+        crate::ui::sidebar::keep_selections(&self.ctx, &self.last_channel);
         self.channel_scroll = nav.as_ref().map(|n| n.channel_scroll.iter().copied().collect()).unwrap_or_default();
         self.channel_scroll_restored.clear();
         self.collapsed = nav.as_ref().map(|n| n.collapsed.iter().copied().collect()).unwrap_or_default();

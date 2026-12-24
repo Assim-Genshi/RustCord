@@ -643,6 +643,13 @@ impl RustCord {
         Some(user_insert(&user, nick.as_deref(), &mut self.compose.picked))
     }
 
+    /// What a role or channel picked for a command's text option goes in as:
+    /// its name, or its mention when the name alone would become another's
+    /// (two channels of the same name) or nothing's.
+    pub(super) fn name_or_mention(&self, name: &str, mention: String, ch: Id) -> String {
+        if self.resolve_mentions(name, ch) == mention { name.to_string() } else { mention }
+    }
+
     /// Where `text`'s "@name" and "#channel" are, as `resolve_mentions`
     /// finds them (byte ranges, in order): what a translation keeps as it is.
     pub fn mention_spans(&self, text: &str, ch: Id) -> Vec<Range<usize>> {
