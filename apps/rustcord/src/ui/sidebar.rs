@@ -281,7 +281,7 @@ fn new_folder_id() -> u64 {
 }
 
 /// A drag near the top or bottom of a list scrolls it.
-fn drag_scroll(ui: &Ui, pos: egui::Pos2) {
+pub(super) fn drag_scroll(ui: &Ui, pos: egui::Pos2) {
     let clip = ui.clip_rect();
     let (top_edge, bottom_edge) = (clip.top() + 40.0, clip.bottom() - 30.0);
     if pos.y < top_edge {
@@ -292,7 +292,7 @@ fn drag_scroll(ui: &Ui, pos: egui::Pos2) {
 }
 
 /// The name of what's being dragged, following the pointer.
-fn drag_label(layer: &egui::Painter, t: &Theme, pos: egui::Pos2, label: String) {
+pub(super) fn drag_label(layer: &egui::Painter, t: &Theme, pos: egui::Pos2, label: String) {
     let g = layer.layout_no_wrap(label, bold_font(14.0), t.header_primary);
     let bubble = Rect::from_min_size(pos + vec2(14.0, 6.0), g.size() + vec2(16.0, 8.0));
     layer.rect(bubble, 6.0, t.bg_floating, Stroke::new(1.0_f32, t.border_subtle));

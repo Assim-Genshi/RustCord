@@ -2893,6 +2893,12 @@ pub fn paint_line_emoji(ui: &Ui, painter: &egui::Painter, url: &str, center: egu
     }
 }
 
+/// How wide [`paint_tag_chip`] draws a server tag.
+pub fn tag_chip_width(painter: &egui::Painter, tag: &str, badge: bool) -> f32 {
+    let text = painter.layout_no_wrap(tag.to_string(), bold_font(11.0), Color32::PLACEHOLDER).size().x;
+    4.0 + if badge { 15.0 } else { 0.0 } + text + 5.0
+}
+
 /// A painted server tag chip (badge + tag) starting at `left` x, centred on
 /// `y`. Returns the chip's width.
 pub fn paint_tag_chip(ui: &Ui, painter: &egui::Painter, left: f32, y: f32, tag: &str, badge: Option<&str>, t: &Theme) -> f32 {
@@ -2989,18 +2995,27 @@ pub fn bot_badge(ui: &mut Ui, t: &Theme, user: &discord::model::User) {
     });
 }
 
+/// Whether a user's name badge has the tick, and its word.
+fn bot_badge_text(user: &discord::model::User) -> Option<(bool, &'static str)> {
+    if user.system {
+        Some((true, "OFFICIAL"))
+    } else if user.verified_bot() {
+        Some((true, "APP"))
+    } else {
+        user.bot.then_some((false, "APP"))
+    }
+}
+
+/// How wide [`paint_bot_badge`] draws a user's badge, if they have one.
+pub fn bot_badge_width(painter: &egui::Painter, user: &discord::model::User) -> Option<f32> {
+    let (check, word) = bot_badge_text(user)?;
+    Some(painter.layout_no_wrap(word.to_string(), bold_font(10.0), Color32::PLACEHOLDER).size().x + if check { 20.0 } else { 8.0 })
+}
+
 /// [`bot_badge`] for painter-drawn rows (DM list, member list). Returns the
 /// badge's right edge, or None for normal users.
 pub fn paint_bot_badge(painter: &egui::Painter, left: f32, y: f32, user: &discord::model::User, t: &Theme) -> Option<f32> {
-    let (check, word) = if user.system {
-        (true, "OFFICIAL")
-    } else if user.verified_bot() {
-        (true, "APP")
-    } else if user.bot {
-        (false, "APP")
-    } else {
-        return None;
-    };
+    let (check, word) = bot_badge_text(user)?;
     let font = bold_font(10.0);
     let g = painter.layout_no_wrap(word.to_string(), font, Color32::WHITE);
     let check_w = if check { 12.0 } else { 0.0 };
@@ -3168,6 +3183,14 @@ fn paint_platform_icon(p: &egui::Painter, rect: Rect, kind: u8, color: Color32) 
             p.circle_filled(pos2(c.x + 2.3, c.y - 0.7), 0.7, color);
             p.circle_filled(pos2(c.x + 2.3, c.y + 0.9), 0.7, color);
         }
+    }
+}
+
+/// The room [`paint_platform_indicators`] takes after a name, with its gap.
+pub(crate) fn platform_indicators_width(client: &discord::model::ClientStatus) -> f32 {
+    match active_platforms(client).len() {
+        0 => 0.0,
+        n => 5.0 + n as f32 * 15.0 - 3.0,
     }
 }
 
