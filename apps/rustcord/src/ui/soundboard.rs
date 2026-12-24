@@ -598,7 +598,7 @@ impl RustCord {
             return;
         };
         let plugin = self.mic_soundboard();
-        let route = match (plugin, self.sound_facts(sound)) {
+        let route = match (&plugin, self.sound_facts(sound)) {
             (Some(o), Some(f)) => mic::route(&f, o.always_mic),
             _ if self.self_deaf => Route::Blocked(Blocked::Deafened),
             _ => Route::Discord,
@@ -697,8 +697,8 @@ impl RustCord {
         // MicSoundboard makes every sound usable: those Discord's soundboard
         // won't play here go through your mic, and say so.
         let plugin = self.mic_soundboard().filter(|_| choosing.is_none());
-        let facts = plugin.and_then(|_| self.call_facts());
-        let through_mic = |s: &Sound| match (plugin, facts) {
+        let facts = plugin.as_ref().and_then(|_| self.call_facts());
+        let through_mic = |s: &Sound| match (&plugin, facts) {
             (Some(o), Some(f)) => o.always_mic || !mic::discord_allows(&for_sound(f, s, call_guild)),
             _ => false,
         };
