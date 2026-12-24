@@ -698,6 +698,8 @@ pub struct RustCord {
     pub badges_wanted: std::cell::RefCell<Vec<Id>>,
     /// The "Your badges" window.
     pub badge_window: Option<crate::ui::badges::BadgeWindow>,
+    /// The Christmas greeting is up.
+    pub christmas: bool,
     /// Your Nitro client theme's colours (from the account settings).
     pub client_theme: crate::features::AccountTheme,
     /// Settings → Account: a username / email / password change in progress.
@@ -1198,6 +1200,7 @@ impl RustCord {
             profiles_wanted: Default::default(),
             badges_wanted: Default::default(),
             badge_window: None,
+            christmas: false,
             client_theme: Default::default(),
             account_proto: Default::default(),
             account_edit: Default::default(),
@@ -1804,6 +1807,7 @@ impl RustCord {
         self.group_leave = None;
         self.group_admin = None;
         self.badge_window = None;
+        self.christmas = false;
         self.badges_view = None;
         self.search = None;
         self.share_picker = None;
@@ -3691,6 +3695,10 @@ impl RustCord {
                         }
                     }
                 }
+                return;
+            }
+            "christmas" => {
+                self.christmas = true;
                 return;
             }
             "plus-menu" | "plus-schedule" | "poll-dialog" | "schedule-dialog" | "schedule-bar" | "stickers" | "apps" | "new-thread" => {

@@ -27,6 +27,7 @@ pub mod guild_pages;
 mod onboarding;
 pub mod boosts;
 pub mod button;
+mod christmas;
 pub mod interactions;
 mod login;
 mod members;
@@ -737,6 +738,7 @@ impl RustCord {
         self.join_prompt_ui(ctx);
         self.add_server_ui(ctx);
         self.badges_ui(ctx);
+        self.christmas_ui(ctx);
         self.fetch_wanted_badges();
         self.fetch_wanted_registry();
         self.media_viewer_ui(ctx);
