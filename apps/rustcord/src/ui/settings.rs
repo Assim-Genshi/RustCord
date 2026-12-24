@@ -594,6 +594,20 @@ fn keycap(ui: &mut Ui, t: &Theme, key: &str) {
     ui.painter().galley(rect.center() - g.size() / 2.0 - vec2(0.0, 1.0), g, t.header_primary);
 }
 
+/// A keyboard key that records a new keybind when clicked.
+fn keycap_button(ui: &mut Ui, t: &Theme, key: &str) -> egui::Response {
+    let g = ui.painter().layout_no_wrap(key.to_string(), bold_font(12.0), t.header_primary);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 16.0, 26.0), Sense::click());
+    let fill = if resp.hovered() { overlay(0.26) } else { overlay(0.16) };
+    ui.painter().rect_filled(rect, 5.0, fill);
+    ui.painter().rect_filled(Rect::from_min_max(pos2(rect.left(), rect.bottom() - 3.0), rect.max), egui::Rounding { nw: 0.0, ne: 0.0, sw: 5.0, se: 5.0 }, overlay(0.12));
+    ui.painter().galley(rect.center() - g.size() / 2.0 - vec2(0.0, 1.0), g, t.header_primary);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
 /// Discord's button looks: settings pages share [`super::button`]'s.
 pub(super) use super::button::Look as ButtonKind;
 
@@ -855,6 +869,9 @@ impl RustCord {
         if !self.settings_open {
             return;
         }
+        if self.settings_tab != SettingsTab::System {
+            crate::keybinds::stop_recording(ctx);
+        }
         self.api_get_once("us:settings", "/users/@me/settings");
         self.api_get_once("us:me", "/users/@me");
         self.api_get_once("us:connections", "/users/@me/connections");
@@ -872,7 +889,7 @@ impl RustCord {
         let popup = ctx.memory(|m| m.any_popup_open());
         // (Escape on Rencord Plugins shuts the search's suggestions, clears it
         // or leaves a category first.)
-        let mut close = !dialog && !popup && !(plugins && self.plugin_search.takes_escape(ctx)) && ctx.input(|i| i.key_pressed(Key::Escape));
+        let mut close = !dialog && !popup && !(plugins && self.plugin_search.takes_escape(ctx)) && crate::keybinds::recording(ctx).is_none() && ctx.input(|i| i.key_pressed(Key::Escape));
         // Dimmed app behind.
         crate::style::backdrop(ctx, "settings_bg", Order::Foreground, 170);
         // Discord: the window sits 40 px inside the app's, 1220 px wide at most
@@ -1139,6 +1156,7 @@ impl RustCord {
 
     pub(crate) fn close_settings(&mut self, ctx: &egui::Context) {
         self.settings_open = false;
+        crate::keybinds::stop_recording(ctx);
         super::standing::close_page(ctx);
         self.let_go_of_nitro_pictures(ctx);
         ctx.data_mut(|d| {
@@ -3012,20 +3030,26 @@ impl RustCord {
         }
 
         section(ui, t, general + 1, "Default Keybinds");
-        use super::shortcuts::{group_note, groups, hint, key_text, COMBOS_TOGGLE, MAC};
+        use super::shortcuts::{group_note, groups, hint, key_text, shortcut_combos, COMBOS_TOGGLE, MAC};
         note(ui, t, &crate::i18n::trf("RustCord's built-in keyboard shortcuts. {keys} shows them anywhere.", &[("keys", &hint(COMBOS_TOGGLE, MAC))]));
+        note(ui, t, "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.");
         for (name, list) in groups(MAC) {
             subheading(ui, t, name);
             if let Some(n) = group_note(name) {
                 note(ui, t, crate::i18n::tr(n));
             }
             for s in list {
+                if !s.binds.is_empty() {
+                    self.keybind_row(ui, t, s);
+                    continue;
+                }
                 ui.horizontal(|ui| {
                     ui.set_height(36.0);
                     ui.label(RichText::new(crate::i18n::tr(s.label)).size(16.0).color(t.text_normal));
+                    let combos = shortcut_combos(s, MAC, &self.prefs.keybinds);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        for (i, combo) in s.combos.iter().rev().enumerate() {
+                        for (i, combo) in combos.iter().rev().enumerate() {
                             if i > 0 {
                                 ui.add_space(8.0);
                             }
@@ -3036,6 +3060,106 @@ impl RustCord {
                     });
                 });
             }
+        }
+        self.capture_keybind(ui);
+    }
+
+    /// One of Default Keybinds' editable shortcuts: each combination is a
+    /// clickable keycap that records a new one for that shortcut.
+    fn keybind_row(&mut self, ui: &mut Ui, t: &Theme, s: &super::shortcuts::Shortcut) {
+        let recording = crate::keybinds::recording(ui.ctx());
+        let overridden = s.binds.iter().any(|id| self.prefs.keybinds.contains_key(*id));
+        let mut start: Option<&'static str> = None;
+        let mut set: Option<(&'static str, Option<crate::keybinds::Binding>)> = None;
+        let mut reset = false;
+        ui.horizontal(|ui| {
+            ui.set_height(40.0);
+            ui.label(RichText::new(crate::i18n::tr(s.label)).size(16.0).color(t.text_normal));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if overridden && secondary_button(ui, t, "Reset").clicked() {
+                    reset = true;
+                }
+                // (Right to left: the shortcuts go on from right to left.)
+                for &id in s.binds.iter().rev() {
+                    let combos = super::shortcuts::current_bindings(id, super::shortcuts::MAC, &self.prefs.keybinds);
+                    ui.add_space(10.0);
+                    if recording.as_deref() == Some(id) {
+                        if primary_button(ui, t, "Press a key…").clicked() {
+                            crate::keybinds::stop_recording(ui.ctx());
+                        }
+                        continue;
+                    }
+                    if combos.is_empty() {
+                        if secondary_button(ui, t, "Record Keybind").clicked() {
+                            start = Some(id);
+                        }
+                        continue;
+                    }
+                    let mut clicked = false;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (i, binding) in combos.iter().enumerate() {
+                            if i > 0 {
+                                ui.add_space(8.0);
+                            }
+                            for k in super::shortcuts::binding_tokens(binding) {
+                                clicked |= keycap_button(ui, t, super::shortcuts::key_text(k, super::shortcuts::MAC)).on_hover_text(crate::i18n::tr("Click to change this keybind")).clicked();
+                            }
+                        }
+                    });
+                    if clicked {
+                        start = Some(id);
+                    }
+                    if secondary_button(ui, t, "×").on_hover_text(crate::i18n::tr("Remove Keybind")).clicked() {
+                        set = Some((id, None));
+                    }
+                }
+            });
+        });
+        if s.binds.iter().any(|id| recording.as_deref() == Some(*id)) {
+            note(ui, t, "Press a key combination (Ctrl or Alt with a key, or an F key), or Esc to cancel. Combinations already in use are ignored.");
+        }
+        if reset {
+            for id in s.binds {
+                self.prefs.keybinds.remove(*id);
+            }
+            self.save_prefs();
+        }
+        if let Some(id) = start {
+            crate::keybinds::start_recording(ui.ctx(), id);
+        }
+        if let Some((id, binding)) = set {
+            self.prefs.keybinds.insert(id.to_string(), binding);
+            self.save_prefs();
+        }
+    }
+
+    /// Takes the combination pressed while Settings records a shortcut:
+    /// Esc cancels, a combination another shortcut already uses is ignored.
+    fn capture_keybind(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let Some(id) = crate::keybinds::recording(&ctx) else { return };
+        ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        let captured = ctx.input(|i| {
+            i.events.iter().find_map(|e| {
+                let egui::Event::Key { key, pressed: true, modifiers, .. } = e else { return None };
+                if *key == Key::Escape && modifiers.is_none() {
+                    return Some(Err(()));
+                }
+                crate::keybinds::Binding::from_key(*key, *modifiers).map(Ok)
+            })
+        });
+        match captured {
+            Some(Err(())) => crate::keybinds::stop_recording(&ctx),
+            Some(Ok(binding)) => {
+                if super::shortcuts::conflicts(&self.prefs.keybinds, super::shortcuts::MAC, &id, &binding) {
+                    return;
+                }
+                self.prefs.keybinds.insert(id, Some(binding));
+                crate::keybinds::stop_recording(&ctx);
+                self.save_prefs();
+            }
+            None => {}
         }
     }
 
