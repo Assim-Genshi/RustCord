@@ -664,7 +664,8 @@ behind see-through panels, with a Transparency slider. A theme made for a see-th
 (Discord Mica and others that clear the page's background) gets one with Windows 11's Mica behind
 its panels; elsewhere its see-through colours lie over the base theme's. The font a theme names (`font-family` on
 `*`, `body` or `:root`, or `--font-primary` / `--font-code`) is used when it's installed on the
-PC; layout rules don't carry over.
+PC; on Linux `system-ui` is the font picked in your desktop's settings, which **Settings →
+Appearance → Use System Font** uses without a theme. Layout rules don't carry over.
 
 <details>
 <summary><b>Writing a plugin</b></summary>

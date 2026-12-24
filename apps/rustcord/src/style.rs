@@ -1803,7 +1803,9 @@ fn add_theme_fonts(fonts: &mut FontDefinitions, theme: &ThemeFont) {
         let Some(family) = family else { continue };
         for (egui_family, weight, italic) in uses {
             let face = family.nearest(*weight, *italic);
-            let key = format!("theme:{}#{}", face.path.display(), face.index);
+            // (A variable font is there once for each weight.)
+            let drawn = face.weights.map(|_| face.drawn_weight(*weight));
+            let key = format!("theme:{}#{}@{}", face.path.display(), face.index, drawn.unwrap_or_default());
             if !fonts.font_data.contains_key(&key) {
                 let Some(mut data) = font_file(&face.path) else { continue };
                 // (egui can't draw a face it can't read: it would panic.)
@@ -1811,6 +1813,7 @@ fn add_theme_fonts(fonts: &mut FontDefinitions, theme: &ThemeFont) {
                     continue;
                 }
                 data.index = face.index;
+                data.weight = drawn;
                 fonts.font_data.insert(key.clone(), data);
             }
             fonts.families.entry(egui_family.clone()).or_default().insert(0, key);

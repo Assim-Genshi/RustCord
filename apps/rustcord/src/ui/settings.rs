@@ -2578,6 +2578,14 @@ impl RustCord {
             crate::features::apply_zoom(ui.ctx(), self.prefs.zoom);
             self.save_prefs();
         }
+        if cfg!(target_os = "linux") {
+            ui.add_space(12.0);
+            if let Some(v) = toggle_row(ui, t, "Use System Font", "Show text in the font picked in your desktop's settings instead of Discord's. A theme that names a font keeps its own.", self.prefs.desktop_font) {
+                self.prefs.desktop_font = v;
+                self.save_prefs();
+                self.apply_theme();
+            }
+        }
         self.window_transparency_settings(ui, t);
         ui.add_space(12.0);
         note(ui, t, "Custom themes and QuickCSS are under RustCord → Themes.");
