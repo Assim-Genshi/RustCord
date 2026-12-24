@@ -846,6 +846,8 @@ pub struct RustCord {
     /// The in-game overlay (User Settings > Game Overlay); nothing runs
     /// while it is off or no game is in front.
     pub overlay: crate::overlay::Overlay,
+    /// Game Mode / Tray Hibernation state (settings → System).
+    pub hibernate: crate::hibernate::State,
     /// Which heavy things are open, to hand back what each took once it
     /// closes (see `decompress`).
     decompress: crate::decompress::Tracker,
@@ -1225,6 +1227,7 @@ impl RustCord {
             window_file,
             window_place,
             overlay: Default::default(),
+            hibernate: Default::default(),
             decompress: Default::default(),
             server_settings_shown: false,
             updater: crate::updater::Updater::start(&cc.egui_ctx),
@@ -4002,6 +4005,35 @@ impl RustCord {
         self.ctx.request_repaint_after(std::time::Duration::from_millis(after_ms + 20));
     }
 
+    /// Game Mode / Tray Hibernation (#374): decide each frame whether to
+    /// hibernate, let go of decoded pictures and videos on the way in, and
+    /// wake as soon as the window is shown or the game leaves the front.
+    fn hibernation_tick(&mut self, ctx: &egui::Context) {
+        let minimized = (self.window_hidden || ctx.input(|i| i.viewport().minimized == Some(true))) && self.call_popout.is_none();
+        let game = self.overlay.foreground_game();
+        let outcome = self.hibernate.update(self.prefs.hibernation, self.prefs.hibernate_on_game, minimized, game, Instant::now());
+        crate::hibernate::set_active(outcome.hibernated);
+        if let Some(deadline) = outcome.deadline {
+            ctx.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
+        }
+        if !outcome.changed {
+            return;
+        }
+        if outcome.hibernated {
+            let why = if game { "a fullscreen game is in front" } else { "minimized in the tray" };
+            log::info!("hibernation: active ({why}); releasing decoded pictures, GIFs, videos and textures");
+            ctx.forget_all_images();
+            crate::ui::forget_thumb_textures();
+            crate::diagnostics::release_everywhere();
+            crate::diagnostics::release_unused_memory();
+            crate::diagnostics::compact_system_heap();
+            crate::diagnostics::trim_working_set();
+        } else {
+            log::info!("hibernation: ended; restoring the interface");
+            ctx.request_repaint();
+        }
+    }
+
     /// Give RAM that isn't being used back to Windows: once when start-up
     /// has settled, and again whenever RustCord has grown well past what it
     /// needs in ordinary use and then gone quiet (a closed GIF picker, a
@@ -6306,29 +6338,35 @@ impl eframe::App for RustCord {
         if self.screen == Screen::Main {
             self.track_navigation();
         }
-        // Under a Nitro client theme: the gradient behind everything (gaps
-        // between panels show it, not the window's clear colour).
-        // (Over the see-through window each panel lays its own share of the
-        // gradient: a second layer under them would show.)
-        if self.theme.gradient.is_some() && !self.theme.glass {
-            let t = self.theme.clone();
-            crate::ui::paint_theme_surface(ctx, &ctx.layer_painter(egui::LayerId::background()), ctx.screen_rect(), 0.0, crate::ui::surface::FRAME, &t);
-        }
-        if self.theme.glass {
-            match &self.theme_extra.wallpaper_texture {
-                Some(picture) => crate::ui::paint_wallpaper(ctx, picture),
-                None => crate::ui::ui_theme::dev_wallpaper(ctx),
-            }
-        }
-        self.autoscroll.before_ui(ctx);
+        // Game Mode / Tray Hibernation: enter or leave before drawing, so
+        // hibernating skips this frame's interface and waking draws it now.
+        self.hibernation_tick(ctx);
+        let hibernated = crate::hibernate::active();
         self.store.frame = ctx.cumulative_pass_nr() + 1;
-        let hidden = self.call_popout.is_some() && (self.window_hidden || ctx.input(|i| i.viewport().minimized == Some(true)));
-        if !hidden {
-            self.title_bar(ctx);
-        }
-        match self.screen {
-            Screen::Login => self.login_ui(ctx),
-            Screen::Main => self.main_ui(ctx, hidden),
+        if !hibernated {
+            // Under a Nitro client theme: the gradient behind everything (gaps
+            // between panels show it, not the window's clear colour).
+            // (Over the see-through window each panel lays its own share of the
+            // gradient: a second layer under them would show.)
+            if self.theme.gradient.is_some() && !self.theme.glass {
+                let t = self.theme.clone();
+                crate::ui::paint_theme_surface(ctx, &ctx.layer_painter(egui::LayerId::background()), ctx.screen_rect(), 0.0, crate::ui::surface::FRAME, &t);
+            }
+            if self.theme.glass {
+                match &self.theme_extra.wallpaper_texture {
+                    Some(picture) => crate::ui::paint_wallpaper(ctx, picture),
+                    None => crate::ui::ui_theme::dev_wallpaper(ctx),
+                }
+            }
+            self.autoscroll.before_ui(ctx);
+            let hidden = self.call_popout.is_some() && (self.window_hidden || ctx.input(|i| i.viewport().minimized == Some(true)));
+            if !hidden {
+                self.title_bar(ctx);
+            }
+            match self.screen {
+                Screen::Login => self.login_ui(ctx),
+                Screen::Main => self.main_ui(ctx, hidden),
+            }
         }
         self.check_window_frame(ctx);
         self.typing_tick(ctx);
@@ -6372,16 +6410,18 @@ impl eframe::App for RustCord {
         self.manage_login_view(frame);
         self.manage_captcha(ctx, frame);
         self.manage_players(ctx, frame);
-        self.settings_window(ctx);
-        self.keyboard_combos_ui(ctx);
-        self.request_log_ui(ctx);
-        self.spam_warnings_ui(ctx);
-        self.voice_warning_ui(ctx);
-        self.invite_window_ui(ctx);
-        self.leaving_ui(ctx);
-        self.fake_nitro_ui(ctx);
-        self.incoming_call_ui(ctx);
-        self.toasts_ui(ctx);
+        if !hibernated {
+            self.settings_window(ctx);
+            self.keyboard_combos_ui(ctx);
+            self.request_log_ui(ctx);
+            self.spam_warnings_ui(ctx);
+            self.voice_warning_ui(ctx);
+            self.invite_window_ui(ctx);
+            self.leaving_ui(ctx);
+            self.fake_nitro_ui(ctx);
+            self.incoming_call_ui(ctx);
+            self.toasts_ui(ctx);
+        }
         // (Again: what was just switched off sends nothing more.)
         self.translate_online_tick();
         // Discord's locale arrived (READY) or was changed: its CJK fonts first.
@@ -6390,18 +6430,23 @@ impl eframe::App for RustCord {
         // opened and out what closed.
         crate::ui::press::end_frame(ctx);
         crate::ui::motion::end_frame(ctx);
-        self.autoscroll.after_ui(ctx);
-        // The pill UI theme's corners, once everything is drawn.
-        if crate::ui::ui_theme::current().pills() {
-            crate::ui::ui_theme::round_into_pills(ctx);
+        if !hibernated {
+            self.autoscroll.after_ui(ctx);
+            // The pill UI theme's corners, once everything is drawn.
+            if crate::ui::ui_theme::current().pills() {
+                crate::ui::ui_theme::round_into_pills(ctx);
+            }
         }
+        // A call's own window keeps working while RustCord hibernates.
         self.call_popout_ui(ctx, paste);
         // Typing indicators expire on their own; the audio seek bar moves.
         // With nothing on screen that changes by itself (nobody typing, no
         // call or stream), a slow heartbeat is enough: everything else
         // redraws when its event arrives (toasts ask for their own frames).
         let lively = self.store.typing.values().any(|t| !t.is_empty()) || self.voice.is_some() || self.go_live.is_some() || !self.watching.is_empty();
-        let every = if self.audio.is_playing() {
+        let every = if hibernated {
+            4000
+        } else if self.audio.is_playing() {
             150
         } else if lively {
             1000
