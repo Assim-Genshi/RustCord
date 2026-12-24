@@ -2033,6 +2033,11 @@ impl Message {
         self.flags & (1 << 13) != 0
     }
 
+    /// Discord's EPHEMERAL flag: a reply only the person who asked can see.
+    pub fn is_ephemeral(&self) -> bool {
+        self.flags & (1 << 6) != 0
+    }
+
     pub fn nonce_string(&self) -> Option<String> {
         match self.nonce.as_ref()? {
             Value::String(s) => Some(s.clone()),
@@ -2313,6 +2318,15 @@ mod activity_tests {
         assert_eq!(m.attachments[0].duration_secs, Some(4.5));
         assert_eq!(m.attachments[0].waveform.as_deref(), Some("AP8="));
         assert!(!Message::default().is_voice_message());
+    }
+
+    #[test]
+    fn the_ephemeral_flag_marks_ephemeral_messages_only() {
+        let ephemeral: Message = serde_json::from_value(serde_json::json!({ "flags": 64 })).unwrap();
+        assert!(ephemeral.is_ephemeral());
+        let other: Message = serde_json::from_value(serde_json::json!({ "flags": 8192 })).unwrap();
+        assert!(!other.is_ephemeral());
+        assert!(!Message::default().is_ephemeral());
     }
 
     #[test]

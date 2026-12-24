@@ -1576,6 +1576,41 @@ fn compact_text_room(left: f32) -> f32 {
     (left - 24.0).max(0.0)
 }
 
+/// The tint behind a message row, by priority: picked, deleted overlay,
+/// replying, a mention, an ephemeral reply, then hover or keyboard focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowTint {
+    Picked,
+    Deleted,
+    Replying,
+    Mentioned,
+    Ephemeral,
+    Hover,
+    Plain,
+}
+
+fn row_tint(picked: bool, deleted_overlay: bool, replying: bool, mentions_me: bool, ephemeral: bool, hovered: bool) -> RowTint {
+    if picked {
+        return RowTint::Picked;
+    }
+    if deleted_overlay {
+        return RowTint::Deleted;
+    }
+    if replying {
+        return RowTint::Replying;
+    }
+    if mentions_me {
+        return RowTint::Mentioned;
+    }
+    if ephemeral {
+        return RowTint::Ephemeral;
+    }
+    if hovered {
+        return RowTint::Hover;
+    }
+    RowTint::Plain
+}
+
 impl RustCord {
     /// The header's member list button (Ctrl + U too): a thread's roster, a
     /// server's or group's member list, or a DM's profile panel (only where
@@ -5408,20 +5443,24 @@ impl RustCord {
             }
         }
         let replying = self.reply.as_ref().is_some_and(|r| r.channel == m.channel_id && r.msg == m.id);
-        let mut fill = t.bg_message;
-        if picked {
-            fill = t.accent.gamma_multiply(0.12);
-        } else if m.meta.deleted && m.meta.deleted_style == DeletedStyle::Overlay {
-            fill = t.danger.gamma_multiply(0.15);
-        } else if replying {
-            // The message you're replying to stands out, as on Discord.
-            fill = t.accent.gamma_multiply(0.12);
-        } else if mentions_me {
-            fill = t.bg_mentioned;
-        } else if hovered || focused {
-            fill = t.bg_message_hover;
-        }
+        let tint = row_tint(
+            picked,
+            m.meta.deleted && m.meta.deleted_style == DeletedStyle::Overlay,
+            replying,
+            mentions_me,
+            m.is_ephemeral(),
+            hovered || focused,
+        );
+        let fill = match tint {
+            RowTint::Picked | RowTint::Replying => t.accent.gamma_multiply(0.12),
+            RowTint::Deleted => t.danger.gamma_multiply(0.15),
+            // Ephemeral replies get Discord's mention background, without the bar.
+            RowTint::Mentioned | RowTint::Ephemeral => t.bg_mentioned,
+            RowTint::Hover => t.bg_message_hover,
+            RowTint::Plain => t.bg_message,
+        };
         ui.painter().set(bg, Shape::rect_filled(rect, 0.0, fill));
+        // The left bar is only for the message you're replying to and real mentions.
         if replying || mentions_me {
             let bar = if replying { t.accent } else { Color32::from_rgb(0xf0, 0xb2, 0x32) };
             ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(2.0, rect.height())), 0.0, bar);
@@ -8476,6 +8515,21 @@ mod tests {
             assert!(text >= 0.0);
         }
         assert_eq!(super::compact_text_room(90.0), 66.0);
+    }
+
+    #[test]
+    fn ephemeral_message_tint_keeps_its_priority() {
+        // An ephemeral reply stands out even when not hovered, and stays
+        // highlighted while hovered.
+        assert_eq!(super::row_tint(false, false, false, false, true, false), super::RowTint::Ephemeral);
+        assert_eq!(super::row_tint(false, false, false, false, true, true), super::RowTint::Ephemeral);
+        assert_eq!(super::row_tint(false, false, false, false, false, false), super::RowTint::Plain);
+        assert_eq!(super::row_tint(false, false, false, false, false, true), super::RowTint::Hover);
+        // Mentions, replies, deleted overlays and picked messages still win.
+        assert_eq!(super::row_tint(false, false, false, true, true, false), super::RowTint::Mentioned);
+        assert_eq!(super::row_tint(false, false, true, false, true, false), super::RowTint::Replying);
+        assert_eq!(super::row_tint(false, true, true, true, true, false), super::RowTint::Deleted);
+        assert_eq!(super::row_tint(true, true, true, true, true, false), super::RowTint::Picked);
     }
 
     #[test]
