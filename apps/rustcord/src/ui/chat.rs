@@ -6715,8 +6715,16 @@ impl RustCord {
             }
         }
         // Shift + Enter is a new line (egui's `consume_key` ignores an extra
-        // Shift, so it has to be ruled out here).
-        let send = focused && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::Enter));
+        // Shift, so it has to be ruled out here). With "Send with Ctrl + Enter"
+        // on, only Ctrl (Cmd) + Enter sends and a plain Enter is a new line.
+        let send = focused
+            && ui.input_mut(|i| {
+                if self.prefs.ctrl_enter_send {
+                    i.consume_key(Modifiers::COMMAND, Key::Enter)
+                } else {
+                    !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::Enter)
+                }
+            });
         // Appearance → Chat Box → "Show send message button".
         let mut send_clicked = false;
         // (With the right-click menu open, Escape just closes the menu.)

@@ -816,6 +816,9 @@ pub struct LocalPrefs {
     pub sync_theme: bool,
     /// A send button in the message box.
     pub send_button: bool,
+    /// Ctrl + Enter (Cmd + Enter on a Mac) sends and Enter is a new line, so
+    /// the Enter that confirms an IME candidate can never send by mistake.
+    pub ctrl_enter_send: bool,
     pub streamer_mode: bool,
     /// Discord's "Automatically enable Streamer Mode if OBS or XSplit are
     /// running" (its `autoToggle`, on by default): only while Detect
@@ -1005,6 +1008,7 @@ impl Default for LocalPrefs {
             window_blur: true,
             sync_theme: true,
             send_button: false,
+            ctrl_enter_send: false,
             streamer_mode: false,
             streamer_auto: true,
             streamer_hide_personal: true,
