@@ -879,7 +879,7 @@ impl RustCord {
         let screen = ctx.screen_rect();
         // (A Connections or Keyboard Shortcuts dialog takes Escape and outside clicks itself.)
         // (So do the popups of Settings → Profiles, and the invite window.)
-        let profile_popup = self.profile_editor.popup_open() || self.tag_picker.is_some() || self.emoji_picker.is_some() || self.custom_status_dialog.is_some() || self.badge_window.is_some();
+        let profile_popup = self.profile_editor.popup_open() || self.tag_picker.is_some() || self.emoji_picker.is_some() || self.custom_status_dialog.is_some() || self.badge_window.is_some() || self.whats_new;
         // (And the soundboard picker Entrance Sounds opens.)
         // (And a plugin's window on Rencord Plugins.)
         let plugins = self.settings_tab == SettingsTab::Plugins;
@@ -4481,6 +4481,13 @@ impl RustCord {
         );
         divider(ui, t);
         subheading(ui, t, "Updates");
+        let title = crate::i18n::trf("What's new in RustCord {version}", &[("version", &super::whats_new::VERSION)]);
+        self.whats_new |= button_row(ui, t, &title, "", "View", ButtonKind::Secondary);
+        let desc = "A short list of the most important changes, once, the first time a new version starts.";
+        if let Some(on) = toggle_row(ui, t, "Show what's new after an update", desc, self.prefs.show_whats_new) {
+            self.prefs.show_whats_new = on;
+            self.save_prefs();
+        }
         let installed = self.updater.as_ref().is_some_and(|u| u.installs());
         if !installed {
             let why = if cfg!(windows) {
@@ -4499,13 +4506,13 @@ impl RustCord {
             return;
         };
         if installed {
-            let desc = "New versions are downloaded in the background and installed for the next time RustCord starts. RustCord looks for them on GitHub a minute after it starts and every 6 hours.";
+            let desc = "New versions are downloaded in the background and installed for the next time RustCord starts. RustCord looks for them every 5 minutes.";
             if let Some(on) = toggle_row(ui, t, "Update automatically", desc, updater.enabled()) {
                 updater.set_enabled(on);
             }
         } else {
-            // Off unless switched on: until then this copy never contacts GitHub.
-            let desc = "RustCord looks on GitHub a minute after it starts and every 6 hours, and shows the green button at the top when a new version is out. Nothing is downloaded.";
+            // Off unless switched on: until then this copy never looks.
+            let desc = "RustCord looks for new versions every 5 minutes, and shows the green button at the top when one is out. Nothing is downloaded.";
             if let Some(on) = toggle_row(ui, t, "Check for new versions", desc, updater.enabled()) {
                 updater.set_enabled(on);
             }
@@ -4520,9 +4527,15 @@ impl RustCord {
         if let Some(on) = toggle_row(ui, t, "Get beta updates", desc, updater.beta()) {
             updater.set_beta(on);
         }
+        let desc = "When a new version is out, a blue bar at the top offers to update right away. RustCord looks for new versions every 5 minutes, even with automatic updates off.";
+        if let Some(on) = toggle_row(ui, t, "Announce new versions", desc, self.prefs.announce_updates) {
+            self.prefs.announce_updates = on;
+            updater.set_announce(on);
+            crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
+        }
         let status = updater.status();
         let ready = matches!(status, crate::updater::Status::Ready(_));
-        let found = matches!(status, crate::updater::Status::Found(_));
+        let found = matches!(status, crate::updater::Status::Found { .. });
         let out = if let crate::updater::Status::Available(v) = &status { Some(v.clone()) } else { None };
         let (title, desc) = update_status(&status, updater.enabled());
         if button_row(ui, t, &title, &desc, if ready { "Restart" } else if found { "Update" } else if out.is_some() { "Open Releases" } else { "Check for Updates" }, ButtonKind::Secondary) && !status.busy() {
@@ -4555,7 +4568,7 @@ fn update_status(status: &crate::updater::Status, automatic: bool) -> (String, S
         Status::Downloading { version, done, total } => (crate::i18n::trf("Downloading RustCord {version}\u{2026}", &[("version", version)]), crate::i18n::trf("{done} of {total} MB", &[("done", &format!("{:.1}", mb(*done))), ("total", &format!("{:.1}", mb(*total)))])),
         Status::Installing(version) => (crate::i18n::trf("Installing RustCord {version}\u{2026}", &[("version", version)]), String::new()),
         Status::Ready(version) => (crate::i18n::trf("RustCord {version} is ready", &[("version", version)]), "It's installed and starts the next time RustCord does. Restart to use it now.".into()),
-        Status::Found(version) => (crate::i18n::trf("RustCord {version} is out", &[("version", version)]), super::updates::FOUND_BODY.into()),
+        Status::Found { version, .. } => (crate::i18n::trf("RustCord {version} is out", &[("version", version)]), super::updates::FOUND_BODY.into()),
         Status::Available(version) => (crate::i18n::trf("RustCord {version} is out", &[("version", version)]), "Get it from the releases page.".into()),
         Status::Failed(e) => ("Couldn't update".into(), format!("{e}.")),
     }

@@ -750,6 +750,14 @@ pub struct LocalPrefs {
     pub badge_offered: bool,
     /// The Christmas 2026 greeting was closed (`ui::christmas`).
     pub christmas_2026_seen: bool,
+    /// "Show what's new after an update" (Settings → About), and the version
+    /// whose "What's New" window was last due here.
+    pub show_whats_new: bool,
+    pub whats_new_seen: String,
+    /// "Announce new versions" (Settings → About), and the version whose bar
+    /// you closed.
+    pub announce_updates: bool,
+    pub update_dismissed: String,
     /// The emoji picker's skin tone: 0 none, 1 light … 5 dark.
     pub skin_tone: u8,
     /// Closing the window keeps RustCord running in the notification area:
@@ -1004,6 +1012,10 @@ impl Default for LocalPrefs {
             share_rustcord: false,
             badge_offered: false,
             christmas_2026_seen: false,
+            show_whats_new: true,
+            whats_new_seen: String::new(),
+            announce_updates: true,
+            update_dismissed: String::new(),
             skin_tone: 0,
             minimize_to_tray: true,
             windows_title_bar: None,
@@ -1098,10 +1110,14 @@ pub struct AccountTheme {
 static PREFS_SEEN: std::sync::Mutex<Option<serde_json::Value>> = std::sync::Mutex::new(None);
 
 pub fn load_prefs(dir: Option<&Path>) -> LocalPrefs {
-    let prefs: LocalPrefs =
-        dir.and_then(|d| std::fs::read_to_string(d.join("prefs.json")).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let saved = dir.and_then(|d| std::fs::read_to_string(d.join("prefs.json")).ok());
+    let mut prefs: LocalPrefs = saved.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
     if let (Ok(mut seen), Ok(v)) = (PREFS_SEEN.lock(), serde_json::to_value(&prefs)) {
         *seen = Some(v);
+    }
+    // Nothing is new on a first install.
+    if saved.is_none() {
+        prefs.whats_new_seen = crate::ui::whats_new::VERSION.into();
     }
     prefs
 }
@@ -2438,6 +2454,20 @@ impl RustCord {
 mod tests {
     use super::merge_changed;
     use super::PendingUpload;
+
+    /// The change log is for an update: a first install has seen it, settings
+    /// from before there was one haven't.
+    #[test]
+    fn a_first_install_gets_no_change_log() {
+        let dir = std::env::temp_dir().join(format!("rustcord-first-install-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = super::load_prefs(Some(&dir));
+        std::fs::write(dir.join("prefs.json"), r#"{"skin_tone":3}"#).unwrap();
+        let updated = super::load_prefs(Some(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((first.whats_new_seen.as_str(), updated.whats_new_seen.as_str()), (crate::ui::whats_new::VERSION, ""));
+        assert!(updated.show_whats_new && updated.announce_updates && updated.skin_tone == 3);
+    }
 
     #[test]
     fn a_file_in_the_message_box_goes_out_with_its_choices_and_stays_until_sent() {

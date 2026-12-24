@@ -10,6 +10,7 @@ mod i18n;
 mod keybinds;
 mod quest_video;
 mod registry;
+mod release_notes;
 mod rgb;
 mod rpc;
 mod rtc_regions;

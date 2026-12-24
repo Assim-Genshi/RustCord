@@ -785,9 +785,13 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
 - GitHub (api.github.com and its release downloads), for automatic updates: an installed
   RustCord (from the Windows installer, Linux's `install.sh`, or in Applications on a Mac) asks
   for the latest release (with Get beta updates on, the list of releases, betas included) a
-  minute after it starts and every 6 hours, unless you turn off Update automatically in
-  Settings → About. A copy that wasn't installed asks only once Check for new versions is
-  switched on there (off by default). It sends nothing about you or your account.
+  minute after it starts, every 6 hours, and when rustcord.app names a new version, unless you
+  turn off both Update automatically and Announce new versions in Settings → About. A copy that
+  wasn't installed asks only once Check for new versions is switched on there (off by default).
+  It sends nothing about you or your account.
+- rustcord.app, under the same settings: every 5 minutes RustCord reads the newest version number
+  from a small file there, so that updates arrive within minutes. It sends nothing about you or
+  your account; Cloudflare, which hosts the site, sees your IP address, as any web host does.
 - Mozilla's download server (firefox-settings-attachments.cdn.mozilla.net), **only if you turn on**
   the Translate plugin, the first time you translate from or into a language: it downloads that
   language's Firefox Translations model (and, once, Firefox's 0.9 MB language identification
@@ -807,10 +811,10 @@ and keeps your settings and login; it warns before replacing a newer version wit
 
 Its first page shows where it installs (**Change** picks another folder, with the space it needs
 and what is free) and has switches for the desktop shortcut and **Automatic updates** (on by
-default; also under **Settings → About**). An installed RustCord then looks for a new release on GitHub a minute
-after it starts and every 6 hours, downloads its installer, checks it against the published
-SHA-256 and installs it silently for the next start; a green **Update Ready!** button in the title
-bar restarts into it.
+default; also under **Settings → About**). An installed RustCord then finds a new release within
+minutes, downloads its installer, checks it against the published SHA-256 and installs it silently
+for the next start; a blue bar across the top, or the green **Update Ready!** button in the title
+bar, restarts into it.
 
 Uninstalling removes the program, its shortcuts and its Installed apps entry. Your settings and
 login stay unless you tick **Also delete my settings, cache and saved login**.
