@@ -490,7 +490,14 @@ impl RustCord {
             .iter()
             .all(|p| !ui.clip_rect().contains(*p) || ui.ctx().layer_id_at(*p).map_or(true, |l| l == ui.layer_id()));
         let place = crate::app::PlayerPlace { key, rect, clip: ui.clip_rect(), on_top, rounding, pass: ui.ctx().cumulative_pass_nr() };
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("embed_view_place"), place));
+        let id = egui::Id::new("embed_view_place");
+        // The same message can be in the search results and the chat: the box
+        // that shows keeps the player from one scrolled out of view.
+        let seen = |p: &crate::app::PlayerPlace| p.on_top && crate::embed_view::EmbedView::in_view(p.rect, p.clip);
+        let kept = ui.ctx().data(|d| d.get_temp::<crate::app::PlayerPlace>(id)).is_some_and(|p| p.pass == place.pass && p.key == key && seen(&p));
+        if !kept || seen(&place) {
+            ui.ctx().data_mut(|d| d.insert_temp(id, place));
+        }
     }
 
     /// A Spotify / Apple Music link: a card the size of the service's player
