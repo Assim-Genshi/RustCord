@@ -3137,7 +3137,7 @@ impl RustCord {
         // Discord's chat scrollbar: a 16 px gutter holding an 8 px rounded track
         // (faint, only over a client theme) and a thumb that shows while the
         // pointer is over the chat. The style is put back for the messages.
-        let mut list_style = ui.style().clone();
+        let mut list_style = (**ui.style()).clone();
         // The chat draws its own selection (selection.rs), across every piece
         // of a message and from the empty space beside it.
         list_style.interaction.selectable_labels = false;
