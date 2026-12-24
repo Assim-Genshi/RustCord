@@ -59,11 +59,15 @@ impl SettingDef {
     }
 
     pub fn text(key: &'static str, label: &'static str, description: &'static str, placeholder: &'static str, multiline: bool) -> Self {
+        Self::text_with_default(key, label, description, "", placeholder, multiline)
+    }
+
+    pub fn text_with_default(key: &'static str, label: &'static str, description: &'static str, default: &'static str, placeholder: &'static str, multiline: bool) -> Self {
         Self {
             key,
             label,
             description,
-            kind: SettingKind::Text { default: "", multiline, placeholder },
+            kind: SettingKind::Text { default, multiline, placeholder },
         }
     }
 

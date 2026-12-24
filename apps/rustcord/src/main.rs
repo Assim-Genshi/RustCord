@@ -8,6 +8,7 @@ mod cache;
 mod clipboard;
 mod i18n;
 mod keybinds;
+mod music_rich_presence;
 mod quest_video;
 mod registry;
 mod rgb;

@@ -623,6 +623,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | OnePingPerDM | OnePingPerDM | Play only one notification sound per unread DM or group DM, with optional mention exceptions. |
 | StreamerModeOnStream | StreamerModeOnStream | Automatically enable Streamer Mode while sharing your own screen in a Discord call. |
 | DoNotTrack | (none) | One switch for no activity at all: no game detection, no local Rich Presence connections, nothing shared about what you play or listen to, and no RustCord badge. |
+| MusicRichPresence | MusicRichPresence | Shows what you are listening to from Last.fm, ListenBrainz or a self-hosted ListenBrainz-compatible server as your Discord status (Playing or Listening to), with cover art, links and an optional profile button. |
 
 Plugins are switched on and configured in **⚙ → Rencord Plugins**. It shows a box for each kind
 of plugin (Messages, Appearance, Servers & Channels, Friends & Profiles, Voice & Video, Media,
@@ -777,6 +778,13 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
   title and artist) to find its page and cover. A song is searched for only when its tab's
   title or address shows it's SoundCloud's, so songs from other sites are never sent. No
   account data goes with it
+- Last.fm or ListenBrainz, **only if you turn on** the MusicRichPresence plugin and enter a
+  username: with Last.fm and no API key, RustCord reads your public recent-tracks page on
+  last.fm to find what is playing now (as Vencord's plugin does); with an API key it asks
+  ws.audioscrobbler.com instead. ListenBrainz asks api.listenbrainz.org, or the API and
+  instance URLs you set for a self-hosted server, and may ask coverartarchive.org and
+  musicbrainz.org for cover art and links. The service sees your IP address and username, and
+  the plugin's Last.fm API key stays on your PC and is never written to the logs
 - the RustCord registry, **only if you turn on** Settings → Data & Privacy → **Show that I use
   RustCord** (off by default). RustCord then says hello every few minutes with a SHA-256 of
   your user ID, which is what the RustCord badge is made from, and asks about the profiles you

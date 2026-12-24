@@ -95,6 +95,7 @@ pub mod copy_message_timestamp;
 pub mod copy_message_quote;
 pub mod copy_attachment_links;
 pub mod auto_dnd_while_playing;
+pub mod music_rich_presence;
 pub mod one_ping_per_dm;
 pub mod streamer_mode_on_stream;
 
@@ -168,6 +169,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(copy_message_quote::CopyMessageQuote),
         Box::new(copy_attachment_links::CopyAttachmentLinks),
         Box::new(auto_dnd_while_playing::AutoDNDWhilePlaying),
+        Box::new(music_rich_presence::MusicRichPresence),
         Box::new(one_ping_per_dm::OnePingPerDM),
         Box::new(streamer_mode_on_stream::StreamerModeOnStream),
         Box::new(DoNotTrack),
@@ -181,7 +183,7 @@ mod port_tests {
     #[test]
     fn new_ports_are_registered_once_and_off_by_default() {
         let entries = builtin();
-        for id in ["CopyUserURLs", "CopyEmojiMarkdown", "VoiceDownload", "AlwaysExpandRoles", "ForceOwnerCrown", "BetterRoleDot", "PlainFolderIcon", "NoServerEmojis", "QuickMention", "NoTypingAnimation"] {
+        for id in ["CopyUserURLs", "CopyEmojiMarkdown", "VoiceDownload", "AlwaysExpandRoles", "ForceOwnerCrown", "BetterRoleDot", "PlainFolderIcon", "NoServerEmojis", "QuickMention", "NoTypingAnimation", "MusicRichPresence"] {
             let mut matches = entries.iter().map(|p| p.meta()).filter(|meta| meta.id == id);
             let meta = matches.next().expect("registered");
             assert!(matches.next().is_none());
