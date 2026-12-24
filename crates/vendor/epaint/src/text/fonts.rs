@@ -783,7 +783,7 @@ struct FontImplCache {
     atlas: Arc<Mutex<TextureAtlas>>,
     pixels_per_point: f32,
     /// The parsed fonts, with their tweak, face index and character filter.
-    ab_glyph_fonts: BTreeMap<String, (FontTweak, ab_glyph::FontArc, u32, Option<fn(char) -> bool>)>,
+    ab_glyph_fonts: BTreeMap<String, (FontTweak, ab_glyph::FontArc, u32, Option<fn(char) -> bool>, Option<u16>)>,
 
     /// RustCord: the bytes (and face index) of fonts with `'static` data.
     static_fonts: BTreeMap<String, (&'static [u8], u32)>,
@@ -802,7 +802,7 @@ impl FontImplCache {
             .iter()
             .map(|(name, font_data)| {
                 let ab_glyph = ab_glyph_font_from_font_data(name, font_data);
-                (name.clone(), (font_data.tweak, ab_glyph, font_data.index, font_data.only))
+                (name.clone(), (font_data.tweak, ab_glyph, font_data.index, font_data.only, font_data.weight))
             })
             .collect();
         // RustCord: fonts compiled into the program can be hinted (their
@@ -827,7 +827,7 @@ impl FontImplCache {
     pub fn font_impl(&mut self, scale_in_points: f32, font_name: &str) -> Arc<FontImpl> {
         use ab_glyph::Font as _;
 
-        let (tweak, ab_glyph_font, index, only) = self
+        let (tweak, ab_glyph_font, index, only, weight) = self
             .ab_glyph_fonts
             .get(font_name)
             .unwrap_or_else(|| panic!("No font data found for {font_name:?}"))
@@ -861,6 +861,7 @@ impl FontImplCache {
                     scale_in_pixels,
                     tweak,
                     hinting,
+                    weight,
                 ))
             })
             .clone()

@@ -2685,8 +2685,9 @@ impl RustCord {
             self.prefs.send_button = v;
             self.save_prefs();
         }
+        let ctrl_title = if cfg!(target_os = "macos") { "Send with Cmd + Enter" } else { "Send with Ctrl + Enter" };
         let ctrl_note = if cfg!(target_os = "macos") { "Cmd + Enter sends and Enter starts a new line, so the Enter that confirms an IME candidate never sends." } else { "Ctrl + Enter sends and Enter starts a new line, so the Enter that confirms an IME candidate never sends." };
-        if let Some(v) = toggle_row(ui, t, "Send with Ctrl + Enter", ctrl_note, self.prefs.ctrl_enter_send) {
+        if let Some(v) = toggle_row(ui, t, ctrl_title, ctrl_note, self.prefs.ctrl_enter_send) {
             self.prefs.ctrl_enter_send = v;
             self.save_prefs();
         }
@@ -2978,11 +2979,11 @@ impl RustCord {
         }
     }
 
-    /// Discord's startup switches (Windows), for an installed RustCord only:
-    /// a copy run from anywhere else never puts itself among what Windows
-    /// starts at sign-in (see autostart.rs). The sign-in entry is written
-    /// only when a switch is flipped.
-    #[cfg(windows)]
+    /// Discord's startup switches (Windows and Linux), for an installed
+    /// RustCord only: a copy run from anywhere else never puts itself among
+    /// what starts at sign-in (see autostart.rs). The sign-in entry is
+    /// written only when a switch is flipped.
+    #[cfg(any(windows, target_os = "linux"))]
     fn startup_rows(&mut self, ui: &mut Ui, t: &Theme) {
         let Some(exe) = crate::updater::installed_exe() else { return };
         let opens = crate::autostart::opens_at_login(exe);
@@ -2993,9 +2994,12 @@ impl RustCord {
         let minimized = opens && self.prefs.start_minimized;
         let picked = ui.add_enabled_ui(opens, |ui| toggle_row(ui, t, "Start RustCord minimized", "Start RustCord in the background, out of your way.", minimized)).inner;
         if let Some(v) = picked {
-            self.prefs.start_minimized = v;
-            self.save_prefs();
-            crate::autostart::set(exe, true, v);
+            // (Kept only once the entry says so too: else the switch would
+            // show one thing and the next start do another.)
+            if crate::autostart::set(exe, true, v) {
+                self.prefs.start_minimized = v;
+                self.save_prefs();
+            }
         }
     }
 
@@ -3004,7 +3008,7 @@ impl RustCord {
         let general = usize::from(cfg!(any(windows, target_os = "linux")));
         if general == 1 {
             section(ui, t, 0, "General");
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             self.startup_rows(ui, t);
             if self.tray_available() {
                 if let Some(v) = toggle_row(ui, t, "Minimize RustCord to System Tray", "Clicking X minimizes RustCord instead of closing it completely.", self.prefs.minimize_to_tray) {

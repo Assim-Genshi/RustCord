@@ -6720,7 +6720,7 @@ impl RustCord {
         let send = focused
             && ui.input_mut(|i| {
                 if self.prefs.ctrl_enter_send {
-                    i.consume_key(Modifiers::COMMAND, Key::Enter)
+                    !i.modifiers.shift && i.consume_key(Modifiers::COMMAND, Key::Enter)
                 } else {
                     !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::Enter)
                 }

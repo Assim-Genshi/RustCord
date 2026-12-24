@@ -632,6 +632,13 @@ impl RustCord {
         replace_names(text, '@', &self.mention_names(ch))
     }
 
+    /// What someone picked for a command's text option goes in as (as in the
+    /// message box: [`user_insert`]), with a space after it.
+    pub(super) fn picked_person(&mut self, id: Id, ch: Id) -> Option<String> {
+        let (user, nick) = self.mention_pool(ch).into_iter().find(|(u, _)| u.id == id)?;
+        Some(user_insert(&user, nick.as_deref(), &mut self.compose.picked))
+    }
+
     /// Where `text`'s "@name" and "#channel" are, as `resolve_mentions`
     /// finds them (byte ranges, in order): what a translation keeps as it is.
     pub fn mention_spans(&self, text: &str, ch: Id) -> Vec<Range<usize>> {

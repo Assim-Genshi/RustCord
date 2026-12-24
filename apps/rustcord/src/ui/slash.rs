@@ -384,13 +384,18 @@ fn choice_score(name: &str, q: &str) -> Option<u8> {
     Some(score)
 }
 
+/// An option that takes any text: no list of its own to pick from.
+fn is_free_text(def: &Value) -> bool {
+    kind(def) == STRING && def["autocomplete"].as_bool() != Some(true) && def["choices"].as_array().is_none_or(Vec::is_empty)
+}
+
 /// A plain text option's pick: `text[start..]` is "@query" or "#query" at
 /// the caret; puts `label` and a space there instead, and returns the new
 /// text with where the caret goes (in characters).
 fn replace_free_query(text: &str, start: usize, query: &str, label: &str) -> (String, usize) {
     let mut chars: Vec<char> = text.chars().collect();
     let end = (start + 1 + query.chars().count()).min(chars.len());
-    let inserted: Vec<char> = format!("{label} ").chars().collect();
+    let inserted: Vec<char> = format!("{} ", label.trim_end()).chars().collect();
     let caret = start + inserted.len();
     chars.splice(start.min(end)..end, inserted);
     (chars.into_iter().collect(), caret)
@@ -520,6 +525,8 @@ impl RustCord {
                 continue;
             }
             match check(def, opt, &look) {
+                // (Names in free text become mentions, as in a message.)
+                Ok(Some(Value::String(text))) if is_free_text(def) => values.push((name(def).to_string(), json!(self.resolve_mentions(&text, ch)))),
                 Ok(Some(v)) => values.push((name(def).to_string(), v)),
                 Ok(None) => {}
                 Err(e) => {
@@ -978,7 +985,7 @@ impl RustCord {
             d.at.and_then(|i| {
                 let opt = &d.options[i];
                 let def = defs.iter().find(|def| name(def) == opt.name)?;
-                if kind(def) != STRING || opt.pick.is_some() {
+                if !is_free_text(def) || opt.pick.is_some() {
                     return None;
                 }
                 let caret = caret(ui, pill_id(ch, &opt.name))?;
@@ -1128,9 +1135,14 @@ impl RustCord {
                 let Some(picked) = row.pick() else { return };
                 if let Some((_, start, query)) = free.as_ref() {
                     // A plain text option: put "@name" / "#name" in its text,
-                    // in place of what was typed after the sigil.
+                    // in place of what was typed after the sigil. (It goes
+                    // out as a mention: see `submit_command`.)
+                    let label = match &row {
+                        Row::Member { id, .. } => self.picked_person(*id, ch),
+                        _ => None,
+                    };
                     let opt = &mut d.options[i];
-                    let (text, new_caret) = replace_free_query(&opt.text, *start, query, &picked.label);
+                    let (text, new_caret) = replace_free_query(&opt.text, *start, query, label.as_ref().unwrap_or(&picked.label));
                     opt.text = text;
                     opt.pick = None;
                     opt.error = None;
@@ -1732,6 +1744,14 @@ mod tests {
         assert_eq!(order("never"), ["Never"]);
         assert_eq!(order("week every"), ["Every week"]);
         assert!(fuzzy("rmv", "role remove") && !fuzzy("vmr", "role remove") && fuzzy("ab", "ab") && !fuzzy("abc", "ab"));
+    }
+
+    #[test]
+    fn only_options_without_a_list_of_their_own_are_free_text() {
+        assert!(is_free_text(&json!({ "type": 3 })) && is_free_text(&json!({ "type": 3, "choices": [], "autocomplete": false })));
+        assert!(!is_free_text(&json!({ "type": 3, "autocomplete": true })));
+        assert!(!is_free_text(&json!({ "type": 3, "choices": [{ "name": "@home", "value": "home" }] })));
+        assert!(!is_free_text(&json!({ "type": 6 })));
     }
 
     #[test]
