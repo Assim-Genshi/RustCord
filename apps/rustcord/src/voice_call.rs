@@ -1223,10 +1223,13 @@ impl RustCord {
             self.rpc_activities.clear();
             // (Now, whatever `sync_rpc_presence`'s limit says.)
             self.rpc_sends.clear();
+            // HideActivities clears CustomRPC in the backend too.
+            self.custom_rpc_sent = None;
             self.backend.send(Command::HideActivities);
         }
         self.serve_rpc();
         self.sync_rpc_presence();
+        self.custom_rpc_publish();
     }
 
     /// Put the games' Rich Presence in your presence, unless "Share your detected
@@ -1269,6 +1272,30 @@ impl RustCord {
         self.rpc_due = None;
         self.rpc_sent = Some(now.clone());
         self.backend.send(Command::RpcActivities(now));
+    }
+
+    /// Build CustomRPC's activity from its settings again (the plugin or its
+    /// settings changed, or a new session opened) and publish it if sharing.
+    pub fn custom_rpc_refresh(&mut self) {
+        self.custom_rpc_built = if self.demo {
+            None
+        } else {
+            self.rencord
+                .enabled(rencord::plugins::custom_rpc::ID)
+                .and_then(|e| rencord::plugins::custom_rpc::activity(&e.settings, crate::app::now_ms()))
+        };
+        self.custom_rpc_publish();
+    }
+
+    /// Put CustomRPC's activity in (or take it out of) your presence when what
+    /// should show changed. Games, Spotify and SoundCloud are left alone.
+    pub fn custom_rpc_publish(&mut self) {
+        let wanted = if self.sharing_activity() { self.custom_rpc_built.clone() } else { None };
+        if self.custom_rpc_sent == wanted {
+            return;
+        }
+        self.custom_rpc_sent = wanted.clone();
+        self.backend.send(Command::CustomActivity(wanted));
     }
 
     /// A game's change held back by `sync_rpc_presence`'s limit goes out once it's due.

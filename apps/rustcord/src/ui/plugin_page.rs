@@ -136,15 +136,26 @@ impl RustCord {
         if asked.window.is_some() {
             self.plugin_search.window = asked.window;
         }
+        let mut custom_rpc_changed = false;
         for (i, on) in asked.toggles {
+            let custom = self.rencord.entries().get(i).is_some_and(|e| e.meta.id == rencord::plugins::custom_rpc::ID);
             self.rencord.set_enabled(i, on);
+            if custom {
+                custom_rpc_changed = true;
+            }
             // (Switched off, the Spotify player forgets what it showed.)
             if !on && self.rencord.entries().get(i).is_some_and(|e| e.meta.id == rencord::plugins::spotify_controls::ID) {
                 self.spotify_panel = Default::default();
             }
         }
         for (i, key, value) in asked.changes {
+            if self.rencord.entries().get(i).is_some_and(|e| e.meta.id == rencord::plugins::custom_rpc::ID) {
+                custom_rpc_changed = true;
+            }
             self.rencord.set_setting(i, key, value);
+        }
+        if custom_rpc_changed {
+            self.custom_rpc_refresh();
         }
     }
 
@@ -376,6 +387,10 @@ fn plugin_window(ctx: &egui::Context, t: &Theme, i: usize, e: &Entry, words: &[S
         ui.label(RichText::new(tr("Settings")).font(bold_font(14.0)).color(t.header_secondary));
         ui.add_space(8.0);
         crate::ui::scroll::vertical().id_salt(("plugin_window", e.meta.id)).max_height(tall).min_scrolled_height(tall).auto_shrink([false, true]).show(ui, |ui| {
+            if e.meta.id == rencord::plugins::custom_rpc::ID {
+                custom_rpc_form(ui, t, i, e, words, asked);
+                return;
+            }
             for def in defs {
                 if let Some(v) = setting_widget(ui, t, i, def, e.settings.get(def.key), words) {
                     asked.changes.push((i, def.key, v));
@@ -387,6 +402,92 @@ fn plugin_window(ctx: &egui::Context, t: &Theme, i: usize, e: &Entry, words: &[S
     let layer = |id: &str| egui::LayerId::new(egui::Order::Foreground, egui::Id::new(id));
     ctx.set_sublayer(layer("settings_window"), layer("guild_dialog_dim"));
     closed
+}
+
+/// CustomRPC's settings, grouped the way its many fields read best. Each
+/// group uses the same declarative widgets as every other plugin, so search
+/// highlighting and saved values work the same.
+fn custom_rpc_form(ui: &mut Ui, t: &Theme, i: usize, e: &Entry, words: &[String], asked: &mut Asked) {
+    use rencord::plugins::custom_rpc as rpc;
+    rpc_section(ui, t, i, e, words, asked, "Presence", &[rpc::ENABLE_PRESENCE]);
+    rpc_section(
+        ui,
+        t,
+        i,
+        e,
+        words,
+        asked,
+        "Activity",
+        &[
+            rpc::TYPE,
+            rpc::APP_ID,
+            rpc::APP_NAME,
+            rpc::DETAILS,
+            rpc::DETAILS_URL,
+            rpc::STATE,
+            rpc::STATE_URL,
+            rpc::STREAM_LINK,
+            rpc::PARTY_SIZE,
+            rpc::PARTY_MAX_SIZE,
+        ],
+    );
+    rpc_section(
+        ui,
+        t,
+        i,
+        e,
+        words,
+        asked,
+        "Images",
+        &[
+            rpc::IMAGE_BIG,
+            rpc::IMAGE_BIG_TOOLTIP,
+            rpc::IMAGE_BIG_URL,
+            rpc::IMAGE_SMALL,
+            rpc::IMAGE_SMALL_TOOLTIP,
+            rpc::IMAGE_SMALL_URL,
+        ],
+    );
+    rpc_section(
+        ui,
+        t,
+        i,
+        e,
+        words,
+        asked,
+        "Buttons",
+        &[rpc::BUTTON_ONE_TEXT, rpc::BUTTON_ONE_URL, rpc::BUTTON_TWO_TEXT, rpc::BUTTON_TWO_URL],
+    );
+    rpc_section(
+        ui,
+        t,
+        i,
+        e,
+        words,
+        asked,
+        "Timestamps",
+        &[rpc::TIMESTAMP_MODE, rpc::START_TIME, rpc::END_TIME],
+    );
+    note(
+        ui,
+        t,
+        "You can't see your own buttons on your profile, but other people can. If a presence doesn't show, try normal letters instead of stylised fonts.",
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rpc_section(ui: &mut Ui, t: &Theme, i: usize, e: &Entry, words: &[String], asked: &mut Asked, title: &str, keys: &[&str]) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(tr(title)).font(bold_font(13.0)).color(t.header_secondary));
+    ui.add_space(2.0);
+    for key in keys {
+        let Some(def) = e.settings.defs().iter().find(|d| d.key == *key) else {
+            continue;
+        };
+        if let Some(v) = setting_widget(ui, t, i, def, e.settings.get(def.key), words) {
+            asked.changes.push((i, def.key, v));
+        }
+    }
 }
 
 /// The plugins from files: each one's switch, and the warning to confirm
