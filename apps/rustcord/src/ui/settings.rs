@@ -2712,9 +2712,8 @@ impl RustCord {
 
         section(ui, t, STREAMER_MODE_SECTION, "Streamer Mode");
         let mut changed = false;
-        if let Some(v) = toggle_row(ui, t, "Enable Streamer Mode", "Streamer Mode hides your personal info so others watching your stream can't see it.", self.prefs.streamer_mode) {
-            self.prefs.streamer_mode = v;
-            changed = true;
+        if let Some(v) = toggle_row(ui, t, "Enable Streamer Mode", "Streamer Mode hides your personal info so others watching your stream can't see it.", self.prefs.streaming()) {
+            self.set_streamer_mode(v);
         }
         // (Only while Detect Running Games is on: that is when RustCord
         // looks at the programs running.)

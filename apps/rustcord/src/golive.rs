@@ -783,6 +783,25 @@ impl RustCord {
         });
     }
 
+    /// Rencord's StreamerModeOnStream: Streamer Mode comes on as you start
+    /// sharing your screen and goes with it. (Only then: switched off in the
+    /// middle of a stream, it stays off.)
+    pub fn streamer_mode_on_stream_tick(&mut self) {
+        let on = self.go_live.is_some() && self.rencord.enabled(rencord::plugins::streamer_mode_on_stream::ID).is_some();
+        if on != self.streamer_mode_streaming {
+            self.streamer_mode_streaming = on;
+            self.prefs.streamer_mode_for_stream = on;
+            crate::features::apply_prefs(&self.prefs);
+        }
+    }
+
+    /// Streamer Mode switched by hand, for the stream that's running too.
+    pub fn set_streamer_mode(&mut self, on: bool) {
+        self.prefs.streamer_mode = on;
+        self.prefs.streamer_mode_for_stream &= on;
+        self.save_prefs();
+    }
+
     /// Another source, quality or system audio for the stream that's running. The stream
     /// carries on (Discord isn't asked for a new one); `StreamEvent::Changed` says how it went.
     fn change_go_live(&mut self, mut source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool) {

@@ -49,6 +49,33 @@ impl RustCord {
         }
     }
 
+    /// Rencord's AutoDNDWhilePlaying, each frame: another status while a
+    /// game runs, and yours back when it ends.
+    pub fn auto_game_status_tick(&mut self) {
+        use rencord::plugins::auto_dnd_while_playing as auto;
+        let to = self.rencord.enabled(auto::ID).map(|p| p.settings.text(auto::STATUS));
+        if to.is_none() && self.prefs.auto_status.is_none() {
+            return;
+        }
+        // (Nor while a change is on its way: a refused one puts yours back.)
+        if self.demo || self.conn != crate::app::ConnState::Online || self.status_undo.is_some() || self.store.chosen_status.is_empty() {
+            return;
+        }
+        let Some(me) = self.store.me_id() else { return };
+        let playing = match self.games.on && to.is_some() {
+            true => self.games.looked.then_some(self.games.playing.is_some()),
+            false => Some(false),
+        };
+        let before = self.prefs.auto_status.clone();
+        let set = auto::step(&mut self.auto_status_seen, &mut self.prefs.auto_status, me, &self.store.chosen_status, playing, to.as_deref().unwrap_or_default());
+        if self.prefs.auto_status != before {
+            self.save_prefs();
+        }
+        if let Some(status) = set {
+            self.set_status(&status, self.store.my_custom.clone());
+        }
+    }
+
     /// Put the game detected running in your presence, unless "Share my
     /// activity" is off. Only sends when it changed.
     pub fn sync_detected_game(&mut self) {

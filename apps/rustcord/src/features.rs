@@ -825,6 +825,12 @@ pub struct LocalPrefs {
     /// the Enter that confirms an IME candidate can never send by mistake.
     pub ctrl_enter_send: bool,
     pub streamer_mode: bool,
+    /// Streamer Mode while you share your screen (Rencord's
+    /// StreamerModeOnStream); your own setting above stays as it is.
+    #[serde(skip)]
+    pub streamer_mode_for_stream: bool,
+    /// The status Rencord's AutoDNDWhilePlaying puts back after a game.
+    pub auto_status: Option<rencord::plugins::auto_dnd_while_playing::Changed>,
     /// Discord's "Automatically enable Streamer Mode if OBS or XSplit are
     /// running" (its `autoToggle`, on by default): only while Detect
     /// Running Games is on, the one time RustCord looks at the programs.
@@ -958,9 +964,14 @@ impl LocalPrefs {
         }
     }
 
+    /// Streamer Mode is on.
+    pub fn streaming(&self) -> bool {
+        self.streamer_mode || self.streamer_mode_for_stream
+    }
+
     /// Streamer Mode is on and hiding this.
     pub fn streaming_hides(&self, what: fn(&LocalPrefs) -> bool) -> bool {
-        self.streamer_mode && what(self)
+        self.streaming() && what(self)
     }
 
     /// May a sound play at all (notification sounds and call chimes)?
@@ -1017,6 +1028,8 @@ impl Default for LocalPrefs {
             send_button: false,
             ctrl_enter_send: false,
             streamer_mode: false,
+            streamer_mode_for_stream: false,
+            auto_status: None,
             streamer_auto: true,
             streamer_hide_personal: true,
             streamer_hide_invites: true,

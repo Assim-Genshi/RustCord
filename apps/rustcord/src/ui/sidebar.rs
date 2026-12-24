@@ -576,7 +576,7 @@ fn rail_button(ui: &mut Ui, t: &Theme, svg: &'static [u8], key: &str, on: bool) 
 }
 
 /// Collapsed folder: a tinted tile with up to four mini server icons.
-fn folder_tile(ui: &mut Ui, t: &Theme, color: Color32, icons: &[(Option<String>, String)], unread: bool, mentions: u32) -> Response {
+fn folder_tile(ui: &mut Ui, t: &Theme, color: Color32, icons: &[(Option<String>, String)], unread: bool, mentions: u32, plain: bool) -> Response {
     let (rect, resp) = rail_row(ui, vec2(72.0, 48.0), Sense::click_and_drag());
     if !rail_row_shown(ui, rect) {
         return resp;
@@ -587,7 +587,10 @@ fn folder_tile(ui: &mut Ui, t: &Theme, color: Color32, icons: &[(Option<String>,
     let mini_px = super::cdn_size(15.0 * ui.ctx().pixels_per_point());
     super::dock::scaled(ui, tile, drawn, |ui| {
         super::fill_squircle(ui.painter(), tile, color.gamma_multiply(0.4));
-        for (i, (url, label)) in icons.iter().take(4).enumerate() {
+        if plain {
+            ui.painter().text(tile.center(), Align2::CENTER_CENTER, icon::FOLDER, icon_font(22.0), color);
+        }
+        for (i, (url, label)) in icons.iter().take(if plain { 0 } else { 4 }).enumerate() {
             let (cx, cy) = ((i % 2) as f32, (i / 2) as f32);
             let r = Rect::from_min_size(tile.min + vec2(4.0 + cx * 17.0, 4.0 + cy * 17.0), vec2(15.0, 15.0));
             match url {
@@ -1365,8 +1368,9 @@ impl RustCord {
                         let shown = next_row(ui);
                         let unread = shown && ids.iter().any(|g| self.store.guild_unread(*g));
                         let mentions: u32 = ids.iter().map(guild_mentions).sum();
-                        let icons: Vec<_> = if shown { ids.iter().map(|g| icon_for(&self.store, *g)).collect() } else { Vec::new() };
-                        let r = folder_tile(ui, &t, fcolor, &icons, unread, mentions);
+                        let plain = self.rencord.enabled(rencord::plugins::plain_folder_icon::ID).is_some();
+                        let icons: Vec<_> = if shown && !plain { ids.iter().map(|g| icon_for(&self.store, *g)).collect() } else { Vec::new() };
+                        let r = folder_tile(ui, &t, fcolor, &icons, unread, mentions, plain);
                         if mentions > 0 {
                             mention_rects.push(r.rect);
                         }

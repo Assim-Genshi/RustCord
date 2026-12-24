@@ -94,6 +94,7 @@ pub struct MessageAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionIcon {
     Translate,
+    Mention,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,6 +103,10 @@ pub enum ActionOutcome {
     RemoveMessage,
     /// Open this address in the browser (the client opens https ones only).
     OpenUrl(String),
+    /// Insert a user mention into a draft without sending it.
+    InsertMention(Id),
+    /// Copy text to the local clipboard, only on a user action.
+    CopyText(String),
     /// Translate the message's text on this PC: from a language tag ("pt")
     /// or the one it's in (`None`), into one or RustCord's language
     /// (`None`). It takes the text's place, or with `below` shows under it.
