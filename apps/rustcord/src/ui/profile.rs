@@ -1296,7 +1296,10 @@ impl RustCord {
         // (Not clickable: Discord's banners open nothing, on any card.)
         let banner_url = match &edit {
             Some(e) => e.banner.map(str::to_string),
-            None => profile.and_then(|p| p.banner_url()),
+            None => {
+                let nitro = profile.and_then(|p| p.banner_url());
+                self.banner_with_usrbg(user.id, nitro)
+            }
         };
         if let Some(url) = &banner_url {
             super::paint_cover(ui, banner, &super::anim(url), top);
@@ -2747,7 +2750,8 @@ impl RustCord {
         let is_me = Some(user.id) == self.store.me_id();
         let blocked = self.store.relationships.get(&user.id).is_some_and(|r| r.kind == 2);
         let profile = self.profile_for(user.id, guild);
-        let banner = profile.and_then(|p| p.banner_url()).map(|u| u.replace("size=600", "size=1024"));
+        let nitro = profile.and_then(|p| p.banner_url()).map(|u| u.replace("size=600", "size=1024"));
+        let banner = self.banner_with_usrbg(user.id, nitro);
         // Servers you may invite people to and they aren't in already.
         let shared: Vec<Id> = profile.map(|p| p.mutual_guilds.iter().map(|g| g.id).collect()).unwrap_or_default();
         let servers: Vec<(Id, String)> = if is_me || user.bot {
@@ -3488,7 +3492,8 @@ impl RustCord {
                     let mut shapes = Vec::new();
                     fade_rrect(&mut shapes, modal, corner, 300.0, theme::modal_shade(base, dark, 0.8), theme::modal_shade(base, dark, 0.2));
                     ui.painter().extend(shapes);
-                    if let Some(banner) = profile.as_ref().and_then(|p| p.banner_url()) {
+                    let nitro = profile.as_ref().and_then(|p| p.banner_url());
+                    if let Some(banner) = self.banner_with_usrbg(user.id, nitro) {
                         paint_backdrop(ui, modal, corner, &banner, if dark { 0.3 } else { 0.4 });
                     }
                 }
@@ -4097,7 +4102,8 @@ impl RustCord {
             let corner = Rounding { nw: 12.0 - inset, ne: 12.0 - inset, sw: 0.0, se: 0.0 };
             let color = profile.as_ref().and_then(|p| p.accent_color()).map(rgb).unwrap_or_else(|| crate::style::color_for(u.display_name()));
             ui.painter().rect_filled(banner, corner, color);
-            if let Some(url) = profile.as_ref().and_then(|p| p.banner_url()) {
+            let nitro = profile.as_ref().and_then(|p| p.banner_url());
+            if let Some(url) = self.banner_with_usrbg(u.id, nitro) {
                 super::paint_cover(ui, banner, &super::anim(&url), corner);
             }
             // Close, over the banner.
