@@ -307,8 +307,6 @@ impl RustCord {
         if !any {
             let (heading, text) = if followed {
                 ("No Followed Channels", "Follow an announcement channel from another server to have its updates posted here.")
-            } else if at.channel.is_some() {
-                ("No Webhooks", "Create a webhook to let apps and websites post messages to this server.")
             } else {
                 ("No Webhooks", "Create a webhook to let apps and websites post messages to this server.")
             };
