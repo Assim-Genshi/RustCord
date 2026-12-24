@@ -619,7 +619,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | CopyMessageTimestamp | (none) | Copy a message timestamp as Discord full-date markup. |
 | CopyMessageQuote | (none) | Copy message text as a Markdown blockquote without sending anything. |
 | CopyAttachmentLinks | (none) | Copy non-spoiler HTTPS attachment links from a message. |
-| AutoDNDWhilePlaying | AutoDNDWhilePlaying | Set a chosen status while a detected game is running; restore it afterward. Requires Detect Running Games. |
+| AutoDNDWhilePlaying | AutoDNDWhilePlaying | Changes your status while a game is running and puts yours back afterwards. Needs Detect Running Games. |
 | OnePingPerDM | OnePingPerDM | Play only one notification sound per unread DM or group DM, with optional mention exceptions. |
 | StreamerModeOnStream | StreamerModeOnStream | Automatically enable Streamer Mode while sharing your own screen in a Discord call. |
 | DoNotTrack | (none) | One switch for no activity at all: no game detection, no local Rich Presence connections, nothing shared about what you play or listen to, and no RustCord badge. |
