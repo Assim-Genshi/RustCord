@@ -1704,7 +1704,8 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             Command::Ignore { user, on } => em.emit(Event::Ignored { user, on, result: Ok(()) }),
             Command::AnswerRequest { channel, accept } => {
                 if accept {
-                    dispatch(&em, "CHANNEL_UPDATE", json!({ "id": channel.to_string(), "type": 1, "recipients": [user(CORRO)] }));
+                    // (With both people in it, as Discord sends it.)
+                    dispatch(&em, "CHANNEL_UPDATE", json!({ "id": channel.to_string(), "type": 1, "recipients": [user(ME), user(CORRO)] }));
                 } else {
                     dispatch(&em, "CHANNEL_DELETE", json!({ "id": channel.to_string(), "type": 1 }));
                 }
