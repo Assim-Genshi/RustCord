@@ -877,13 +877,13 @@ mod tests {
             let place = |l: &OverlayLayout| -> OverlayWidget { *l.get(kind) };
             let mut spots = 0;
             // (One screen per spot: a drag moves the widget away.)
-            let mut spot = |at: Option<Pos2>| -> (Option<Rect>, bool) {
+            let spot = |at: Option<Pos2>| -> (Option<Rect>, bool) {
                 let ctx = egui::Context::default();
                 crate::style::install_fonts(&ctx);
                 ctx.style_mut(|s| s.interaction.selectable_labels = false);
                 let mut state = ui::State::default();
                 let mut moved = false;
-                let mut run = |events: Vec<Event>, state: &mut ui::State| {
+                let run = |events: Vec<Event>, state: &mut ui::State| {
                     let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
                     let image = |_: ImageKey| None;
                     let input = ui::Input { model: &model, unlocked: true, image: &image, now, refused: false, fullscreen: false };

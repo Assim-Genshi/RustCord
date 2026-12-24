@@ -452,6 +452,8 @@ pub struct RustCord {
     pub stranger_confirm: Option<Id>,
     /// The "Add / Change Friend Nickname" dialog, while it is up.
     pub friend_nickname: Option<crate::ui::friend_nickname::FriendNickname>,
+    /// PinDMs: a group's menu and dialog.
+    pub pin_dms: crate::ui::pin_dms::PinDms,
     /// A voice channel's "Set a channel status" dialog, while it is up.
     pub voice_status: Option<crate::ui::voice_status::VoiceStatusEditor>,
     /// People with a friend-list change queued or on its way (see
@@ -1043,6 +1045,7 @@ impl RustCord {
             pin_confirm: None,
             stranger_confirm: None,
             friend_nickname: None,
+            pin_dms: Default::default(),
             voice_status: None,
             relationship_busy: Default::default(),
             speaking: None,
@@ -1741,6 +1744,7 @@ impl RustCord {
         // (The last account's playlists and devices.)
         self.spotify_panel = Default::default();
         self.friend_nickname = None;
+        self.pin_dms = Default::default();
         self.threads_popout = None;
         self.thread_panel = None;
         self.thread_ui = Default::default();

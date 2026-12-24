@@ -6,7 +6,7 @@
 //! A message from somewhere you can't look into shows only its time.
 
 use discord::model::{Channel, Id, IncomingReference};
-use egui::{pos2, vec2, Color32, Rect, Sense, Ui};
+use eframe::egui::{self, pos2, vec2, Color32, Rect, Sense, Ui};
 
 use crate::store::Store;
 use crate::style::{icon, overlay, Theme};
@@ -47,7 +47,7 @@ pub fn show(ui: &mut Ui, t: &Theme, store: &Store, reference: Option<&IncomingRe
     // From another server: that server. From this one, or a DM: the channel.
     let guild = source.channel.guild_id.filter(|g| Some(*g) != shown_in).and_then(|g| store.guilds.get(&g));
     let name = match guild {
-        Some(g) => g.name.clone(),
+        Some(g) => g.guild.name.clone(),
         None if source.channel.guild_id.is_some() => format!("#{}", Store::channel_label(source.channel)),
         None => store.label(source.channel),
     };
@@ -71,7 +71,7 @@ pub fn show(ui: &mut Ui, t: &Theme, store: &Store, reference: Option<&IncomingRe
         let mut x = rect.left() + 6.0;
         if let Some(g) = guild {
             let tile = Rect::from_min_size(pos2(x, rect.center().y - ICON / 2.0), vec2(ICON, ICON));
-            super::invite_card::guild_icon(ui, t, tile, g.id, g.icon.as_deref(), &g.name, 4.0);
+            super::invite_card::guild_icon(ui, t, tile, g.guild.id, g.guild.icon.as_deref(), &g.guild.name, 4.0);
             x += icon_w;
         }
         let y = |h: f32| (rect.center().y - h / 2.0).round();

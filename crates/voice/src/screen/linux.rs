@@ -958,10 +958,12 @@ async fn capture_target(
                         )
                     };
                     if !data.is_empty() && (!waiting_keyframe || is_keyframe) {
+                        let captured = Instant::now();
                         let frame = EncodedFrame {
                             data,
                             keyframe: is_keyframe,
-                            timestamp: (session.origin.elapsed().as_micros() * 90 / 1000) as u32,
+                            timestamp: (captured.duration_since(session.origin).as_micros() * 90 / 1000) as u32,
+                            captured: captured.into(),
                         };
                         if ready.load(Ordering::Acquire)
                             && !stop.load(Ordering::Acquire)

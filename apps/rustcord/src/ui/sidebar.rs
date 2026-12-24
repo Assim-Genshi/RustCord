@@ -13,20 +13,47 @@ use eframe::egui::{
 
 /// DM menu actions past the plain rows: Unmute, and Mute for each of
 /// [`MUTE_TIMES`] (from `DM_MUTE_FOR` on).
-const DM_UNMUTE: u8 = 13;
-const DM_MUTE_FOR: u8 = 20;
+const DM_UNMUTE: u16 = 13;
+const DM_MUTE_FOR: u16 = 20;
 /// The DM menu's Favorites rows (after the mute lengths).
-const DM_FAV_ADD: u8 = 40;
-const DM_FAV_REMOVE: u8 = 41;
-const DM_FAV_NICKNAME: u8 = 42;
-const DM_FAV_FIRST: u8 = 43;
-const DM_FAV_LAST: u8 = 44;
-const DM_FAV_UNCATEGORISED: u8 = 45;
+const DM_FAV_ADD: u16 = 40;
+const DM_FAV_REMOVE: u16 = 41;
+const DM_FAV_NICKNAME: u16 = 42;
+const DM_FAV_FIRST: u16 = 43;
+const DM_FAV_LAST: u16 = 44;
+const DM_FAV_UNCATEGORISED: u16 = 45;
 /// "Add to Favorites ▸ <category>" and "Move to… ▸ Category ▸ <category>":
 /// these plus the category's place, for up to this many categories.
-const DM_FAV_ADD_TO: u8 = 50;
-const DM_FAV_MOVE: u8 = 150;
+const DM_FAV_ADD_TO: u16 = 50;
+const DM_FAV_MOVE: u16 = 150;
 const DM_FAV_SLOTS: usize = 90;
+/// PinDMs' rows: the fixed ones, then each group.
+const DM_GROUP: u16 = 300;
+const DM_GROUP_INTO: u16 = 310;
+
+fn dm_group_code(act: super::pin_dms::DmAct) -> u16 {
+    use super::pin_dms::DmAct::*;
+    match act {
+        New => DM_GROUP,
+        Out => DM_GROUP + 1,
+        Up => DM_GROUP + 2,
+        Down => DM_GROUP + 3,
+        Import => DM_GROUP + 4,
+        Into(i) => DM_GROUP_INTO + i as u16,
+    }
+}
+
+fn dm_group_act(code: u16) -> Option<super::pin_dms::DmAct> {
+    use super::pin_dms::DmAct::*;
+    Some(match code.checked_sub(DM_GROUP)? {
+        0 => New,
+        1 => Out,
+        2 => Up,
+        3 => Down,
+        4 => Import,
+        _ => Into(usize::from(code.checked_sub(DM_GROUP_INTO)?)),
+    })
+}
 
 /// Discord's permission to set a voice channel's status.
 const SET_VOICE_CHANNEL_STATUS: u64 = 1 << 48;
@@ -596,6 +623,8 @@ struct RowExtras {
     no_entry: bool,
     can_invite: bool,
     can_edit: bool,
+    /// A voice channel whose chat you can open without joining the call.
+    can_chat: bool,
     /// A voice channel with a user limit: (people in it, the limit).
     users: Option<(usize, u32)>,
     /// Room kept after the name for Rencord marks (BetterNsfwTag's badge,
@@ -612,7 +641,7 @@ const TYPING_DOTS_W: f32 = 22.0;
 /// What sits at a channel row's right end, besides a mention badge.
 #[derive(Clone, Copy, Default)]
 pub(super) struct RowRight {
-    /// How many hover buttons (invite, edit) the caller draws while the row
+    /// How many hover buttons (chat, invite, edit) the caller draws while the row
     /// is hovered or selected; they replace the badge and the user count.
     buttons: u8,
     /// A voice channel's "people / limit" pill.
@@ -627,6 +656,7 @@ struct RowOut {
     resp: Response,
     invite: bool,
     edit: bool,
+    chat: bool,
     /// Where the marks go: after the name, before the mention badge, the
     /// user count or the hover buttons.
     marks: Rect,
@@ -641,7 +671,7 @@ fn channel_row_ex(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: b
     } else {
         icon_text
     };
-    let buttons = ex.can_edit as u8 + ex.can_invite as u8;
+    let buttons = ex.can_edit as u8 + ex.can_invite as u8 + ex.can_chat as u8;
     let right = RowRight { buttons, users: ex.users, marks_w: ex.marks_w, live: ex.live };
     let (mut resp, marks) = channel_row(ui, t, selected, unread, muted, mentions, icon_text, name, right);
     if ex.no_entry {
@@ -649,13 +679,17 @@ fn channel_row_ex(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: b
     }
     let r = resp.rect;
     let inner = Rect::from_min_max(pos2(r.left() + 8.0, r.top() + 1.0), pos2(r.right() - 8.0, r.bottom() - 1.0));
-    let (mut invite, mut edit) = (false, false);
+    let (mut invite, mut edit, mut chat) = (false, false, false);
     let hovered = ui.rect_contains_pointer(r);
     if buttons > 0 && (hovered || selected) {
         // Discord: 16 px icons, the gear 8 px in from the right, 4 px apart.
         let mut x = inner.right() - 16.0;
-        for (glyph, tip, which) in [(icon::SETTINGS, "Edit Channel", 1), (icon::INVITE, "Create Invite", 0)] {
-            if (which == 1 && !ex.can_edit) || (which == 0 && !ex.can_invite) {
+        for (glyph, tip, which, shown, pressed) in [
+            (icon::SETTINGS, "Edit Channel", 1, ex.can_edit, &mut edit),
+            (icon::INVITE, "Create Invite", 0, ex.can_invite, &mut invite),
+            (icon::CHAT, "Open Chat", 2, ex.can_chat, &mut chat),
+        ] {
+            if !shown {
                 continue;
             }
             let b = Rect::from_center_size(pos2(x, inner.center().y), vec2(18.0, 18.0));
@@ -663,16 +697,10 @@ fn channel_row_ex(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: b
             let br = ui.interact(b, ui.id().with(("chan_btn", r.min.y as i64, which)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             let c = if br.hovered() || selected { t.header_primary } else { t.interactive_normal };
             ui.painter().text(b.center(), Align2::CENTER_CENTER, glyph, icon_font(16.0), c);
-            if br.on_hover_text(crate::i18n::tr(tip)).clicked() {
-                if which == 1 {
-                    edit = true;
-                } else {
-                    invite = true;
-                }
-            }
+            *pressed = br.on_hover_text(crate::i18n::tr(tip)).clicked();
         }
     }
-    RowOut { resp, invite, edit, marks }
+    RowOut { resp, invite, edit, chat, marks }
 }
 
 /// A channel link. `right`: what its right end shows; the name is cut with
@@ -2242,7 +2270,9 @@ impl RustCord {
         // While Members / Server Boosts / Server Shop shows, no channel is selected.
         let page_open = self.guild_page_active();
         let can_invite = self.store.has_perm(gid, discord::model::permissions::CREATE_INSTANT_INVITE);
-        let (mut invite, mut edit, mut create_in) = (None, None, None);
+        let (mut invite, mut edit, mut create_in, mut open_chat) = (None, None, None, None);
+        // Someone's stream picked in the list: (who, in which channel).
+        let mut watch: Option<(Id, Id)> = None;
         let mut hovered_channel = None;
         // Drag to move (with Manage Channels): where each row is, for the drop.
         let mut targets: Vec<(Rect, Id, bool)> = Vec::new();
@@ -2374,6 +2404,7 @@ impl RustCord {
                         no_entry,
                         can_invite: can_invite && !no_entry,
                         can_edit: can_manage && !no_entry,
+                        can_chat: channel_kind::is_voice(*kind) && !no_entry && ch.is_some_and(|c| !self.store.is_hidden(c)),
                         users,
                         marks_w: if nsfw_tag { NSFW_TAG_W } else { 0.0 } + if typing.is_some() { TYPING_DOTS_W } else { 0.0 },
                         live: ch.is_some_and(|c| self.store.voice_is_live(c)),
@@ -2397,6 +2428,8 @@ impl RustCord {
                         invite = Some(*id);
                     } else if out.edit {
                         edit = Some(*id);
+                    } else if out.chat {
+                        open_chat = Some(*id);
                     } else if out.resp.clicked() && channel_kind::is_voice(*kind) && ch.is_some_and(|c| self.store.is_hidden(c)) {
                         // A hidden voice channel (ShowHiddenChannels port):
                         // selecting it shows the lock screen; never connect.
@@ -2580,6 +2613,13 @@ impl RustCord {
                                 ui.painter().rect_filled(pill, 8.0, t.danger);
                                 ui.painter().galley(pill.center() - g.size() / 2.0, g, Color32::WHITE);
                                 right = pill.left() - 4.0;
+                                // A click on it watches the stream, as a double
+                                // click on the row does (#491).
+                                let live = ui.interact(pill, egui::Id::new(("voice_live", id.0, uid.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                live.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, crate::i18n::tr("Watch Stream")));
+                                if live.on_hover_text(crate::i18n::tr("Watch Stream")).clicked() || vresp.double_clicked() {
+                                    watch = Some((uid, *id));
+                                }
                             }
                             // Rencord's StaffTag.
                             if let Some((tag, color)) = self.staff_tag(Some(gid), Some(*id), uid, &[]) {
@@ -2597,13 +2637,13 @@ impl RustCord {
                             } else {
                                 super::paint_text_emoji(ui, &p, pos2(av.right() + 8.0, r.center().y), &uname, FontId::proportional(14.0), fg);
                             }
-                            if flags.streaming && vresp.hovered() && self.member_drag.is_none() && self.profile.is_none() {
+                            if flags.streaming && vresp.contains_pointer() && self.member_drag.is_none() && self.profile.is_none() {
                                 stream_hover = Some((uid, *id, pos2(ui.max_rect().right() + 8.0, row.top() - 40.0), r));
                             }
                             if vresp.secondary_clicked() {
                                 voice_menu = Some((uid, *id, vresp.interact_pointer_pos().unwrap_or(row.center())));
                             }
-                            if vresp.clicked() {
+                            if vresp.clicked() && watch.is_none() {
                                 // (A streamer too: Watch Stream is on their card.)
                                 if let Some(u) = user {
                                     voice_profile = Some((u, vresp.interact_pointer_pos().unwrap_or(row.center())));
@@ -2670,6 +2710,13 @@ impl RustCord {
             // Picking a channel leaves Members / Server Boosts / Server Shop.
             self.guild_pages.open = None;
             self.select_channel(Some(id));
+        }
+        if let Some(id) = open_chat {
+            self.open_voice_chat(id);
+        }
+        if let Some((uid, channel)) = watch {
+            self.profile = None;
+            self.watch_from_list(uid, channel);
         }
         if let Some(id) = hovered_channel {
             self.hover_prefetch(id);
@@ -2764,25 +2811,39 @@ impl RustCord {
         let x = ui.max_rect().x_range();
         ui.painter().hline((x.min + 8.0)..=x.max, y, Stroke::new(1.0_f32, t.border_subtle));
         ui.add_space(13.0);
-        let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-        ui.painter().text(pos2(hr.left() + 16.0, hr.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Direct Messages"), crate::style::medium(14.0), t.channel_default);
-        let pr = Rect::from_center_size(pos2(hr.right() - 24.0, hr.center().y), vec2(18.0, 18.0));
-        let pb = ui.interact(pr, ui.id().with("dm_plus"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        ui.painter().text(pr.center(), Align2::CENTER_CENTER, icon::ADD, icon_font(12.0), if pb.hovered() { t.header_primary } else { t.channel_default });
-        let plus = pb.on_hover_text(crate::i18n::tr("Create Message")).clicked();
 
+        let mut plus = false;
         let mut select = None;
-        // Pinned DMs first (Discord: its own group, newest message first like the rest).
-        let pinned: Vec<Id> = self.store.dm_list().into_iter().filter(|id| self.store.pinned_dms.contains(id)).collect();
         let mut menu_at: Option<(Id, egui::Pos2)> = None;
         let mut hovered_dm = None;
         let mut close_dm: Option<(Id, bool)> = None;
         let mut leave_group: Option<Id> = None;
         let mut wave_dm: Option<Id> = None;
-        let mut order = pinned.clone();
-        order.extend(self.store.dm_list().into_iter().filter(|id| !pinned.contains(id)));
-        for id in order {
-            let is_pinned = pinned.contains(&id);
+        // PinDMs' groups, then "Direct Messages": pinned DMs first (Discord:
+        // its own group, newest message first like the rest).
+        use super::pin_dms::Entry;
+        let groups = self.dm_groups().unwrap_or_default();
+        for entry in self.dm_entries(&groups) {
+            let id = match entry {
+                Entry::Dm(id) => id,
+                Entry::Group(i) => {
+                    self.dm_group_header(ui, t, i, &groups);
+                    continue;
+                }
+                Entry::DirectMessages => {
+                    if !groups.is_empty() {
+                        ui.add_space(8.0);
+                    }
+                    let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+                    ui.painter().text(pos2(hr.left() + 16.0, hr.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Direct Messages"), crate::style::medium(14.0), t.channel_default);
+                    let pr = Rect::from_center_size(pos2(hr.right() - 24.0, hr.center().y), vec2(18.0, 18.0));
+                    let pb = ui.interact(pr, ui.id().with("dm_plus"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    ui.painter().text(pr.center(), Align2::CENTER_CENTER, icon::ADD, icon_font(12.0), if pb.hovered() { t.header_primary } else { t.channel_default });
+                    plus = pb.on_hover_text(crate::i18n::tr("Create Message")).clicked();
+                    continue;
+                }
+            };
+            let is_pinned = self.store.pinned_dms.contains(&id);
             let Some(c) = self.store.channels.get(&id) else { continue };
             let name = self.store.label(c);
             let is_group = c.kind == channel_kind::GROUP_DM;
@@ -3031,14 +3092,14 @@ impl RustCord {
                 let sub = self.store.channel_mute_until.get(&id).and_then(|end| mute_until_label(end));
                 Row::Item { glyph: None, label, sub, act: DM_UNMUTE, danger: false, enabled: true }
             } else {
-                let times = MUTE_TIMES.iter().enumerate().map(|(i, (_, l))| item(None, crate::i18n::tr(l), DM_MUTE_FOR + i as u8)).collect();
+                let times = MUTE_TIMES.iter().enumerate().map(|(i, (_, l))| item(None, crate::i18n::tr(l), DM_MUTE_FOR + i as u16)).collect();
                 Row::Sub { glyph: None, label, sub: None, rows: times }
             }
         };
         // Discord's DM menu (2026-11-22): "Mark As Read" alone, then Pin, the
         // person's / group's rows, mute, and the ID row with its icon on the left.
-        let row = |glyph: Option<&'static str>, label: &str, danger: bool, enabled: bool, act: u8| Row::Item { glyph, label: crate::i18n::tr(label).into(), sub: None, act, danger, enabled };
-        let mut rows: Vec<Row<u8>> = Vec::new();
+        let row = |glyph: Option<&'static str>, label: &str, danger: bool, enabled: bool, act: u16| Row::Item { glyph, label: crate::i18n::tr(label).into(), sub: None, act, danger, enabled };
+        let mut rows: Vec<Row<u16>> = Vec::new();
         // Discord: "Mark As Read" while unread, else "Mark Unread" (its newest
         // message becomes the first unread one).
         if unread {
@@ -3053,7 +3114,7 @@ impl RustCord {
         let fav_cats: Vec<(Id, String)> = self.store.favorites.channels.iter().filter(|f| f.category).map(|f| (f.id, f.nickname.clone().unwrap_or_default())).collect();
         let in_favorites = favorite && self.current_guild == Some(crate::app::FAVORITES);
         if in_favorites {
-            let moves = self.favorite_move_row(id, |cat| cat.and_then(|c| fav_cats.iter().position(|(x, _)| *x == c)).map_or(DM_FAV_UNCATEGORISED, |i| DM_FAV_MOVE + i as u8), |first| if first { DM_FAV_FIRST } else { DM_FAV_LAST });
+            let moves = self.favorite_move_row(id, |cat| cat.and_then(|c| fav_cats.iter().position(|(x, _)| *x == c)).map_or(DM_FAV_UNCATEGORISED, |i| DM_FAV_MOVE + i as u16), |first| if first { DM_FAV_FIRST } else { DM_FAV_LAST });
             if moves.is_some() || is_group {
                 rows.push(Row::Sep);
             }
@@ -3067,12 +3128,13 @@ impl RustCord {
                 rows.push(row(Some(icon::STAR), "Add to Favourites", false, true, DM_FAV_ADD));
             } else {
                 let mut sub = vec![row(None, "Favourites", false, true, DM_FAV_ADD), Row::Sep];
-                sub.extend(fav_cats.iter().take(DM_FAV_SLOTS).enumerate().map(|(i, (_, name))| Row::Item { glyph: None, label: name.clone(), sub: None, act: DM_FAV_ADD_TO + i as u8, danger: false, enabled: true }));
+                sub.extend(fav_cats.iter().take(DM_FAV_SLOTS).enumerate().map(|(i, (_, name))| Row::Item { glyph: None, label: name.clone(), sub: None, act: DM_FAV_ADD_TO + i as u16, danger: false, enabled: true }));
                 rows.push(Row::Sub { glyph: Some(icon::STAR), label: crate::i18n::tr("Add to Favourites").into(), sub: None, rows: sub });
             }
         }
         rows.push(Row::Sep);
         rows.push(row(Some(icon::PIN), if is_pinned { "Unpin" } else { "Pin" }, false, true, 1));
+        rows.extend(self.dm_group_rows(id, dm_group_code));
         rows.push(Row::Sep);
         if person.is_some() {
             rows.push(row(None, "Profile", false, true, 2));
@@ -3113,7 +3175,7 @@ impl RustCord {
         }
         rows.push(Row::Sep);
         rows.push(row(Some(icon::ID), "Copy Channel ID", false, true, 5));
-        let mut pick: Option<u8> = None;
+        let mut pick: Option<u16> = None;
         let mut rects = Vec::new();
         draw_menu(ctx, &t, egui::Id::new("dm_menu"), at, &rows, 0, &mut pick, &mut rects);
         let now = ctx.cumulative_pass_nr();
@@ -3182,23 +3244,28 @@ impl RustCord {
             }
             Some(5) => ctx.copy_text(id.to_string()),
             Some(DM_UNMUTE) => self.mute_channel(id, None),
+            Some(n) if n >= DM_GROUP => {
+                if let Some(act) = dm_group_act(n) {
+                    self.dm_group_act(id, act);
+                }
+            }
             Some(DM_FAV_ADD) => self.add_to_favorites(&[id], discord::settings_proto::FavoriteTarget::Top),
             Some(DM_FAV_REMOVE) => self.remove_from_favorites(id),
             Some(DM_FAV_NICKNAME) => self.open_favorite_nickname(id),
             Some(DM_FAV_FIRST) => self.move_favorite_place(id, true),
             Some(DM_FAV_LAST) => self.move_favorite_place(id, false),
             Some(DM_FAV_UNCATEGORISED) => self.move_favorite_to(id, None),
-            Some(n) if (DM_FAV_ADD_TO..DM_FAV_ADD_TO + DM_FAV_SLOTS as u8).contains(&n) => {
+            Some(n) if (DM_FAV_ADD_TO..DM_FAV_ADD_TO + DM_FAV_SLOTS as u16).contains(&n) => {
                 if let Some((cat, _)) = fav_cats.get((n - DM_FAV_ADD_TO) as usize) {
                     self.add_to_favorites(&[id], discord::settings_proto::FavoriteTarget::Category(*cat));
                 }
             }
-            Some(n) if (DM_FAV_MOVE..DM_FAV_MOVE + DM_FAV_SLOTS as u8).contains(&n) => {
+            Some(n) if (DM_FAV_MOVE..DM_FAV_MOVE + DM_FAV_SLOTS as u16).contains(&n) => {
                 if let Some((cat, _)) = fav_cats.get((n - DM_FAV_MOVE) as usize) {
                     self.move_favorite_to(id, Some(*cat));
                 }
             }
-            Some(n) if (DM_MUTE_FOR..DM_MUTE_FOR + MUTE_TIMES.len() as u8).contains(&n) => {
+            Some(n) if (DM_MUTE_FOR..DM_MUTE_FOR + MUTE_TIMES.len() as u16).contains(&n) => {
                 self.mute_channel(id, Some(MUTE_TIMES[(n - DM_MUTE_FOR) as usize].0));
             }
             _ => {}

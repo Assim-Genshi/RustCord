@@ -18,6 +18,7 @@ mod no_blocked_messages;
 pub mod no_pending_count;
 mod no_reply_mention;
 pub mod open_in_app;
+pub mod pin_dms;
 mod platform_indicators;
 mod reverse_image_search;
 mod send_timestamps;
@@ -102,6 +103,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(BetterNsfwTag),
         Box::new(GameActivityToggle),
         Box::new(BetterFolders),
+        Box::new(pin_dms::PinDms),
         Box::new(NoPendingCount),
         Box::new(BetterGifPicker),
         Box::new(ShowHiddenChannels),

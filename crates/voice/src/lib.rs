@@ -52,6 +52,7 @@ mod mixer;
 mod presentation;
 mod regions;
 mod screen;
+mod sent_clock;
 mod settings;
 mod stats;
 mod stream;

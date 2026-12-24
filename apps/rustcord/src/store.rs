@@ -3105,6 +3105,7 @@ impl Store {
     /// nothing else sends): keep it with the channels, for the message's
     /// thread card.
     fn keep_thread(&mut self, m: &mut Message) {
+        m.show_thread_starter();
         if let Some(t) = m.thread.take() {
             self.channels.insert(t.id, *t);
         }

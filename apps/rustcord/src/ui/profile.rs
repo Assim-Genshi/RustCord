@@ -2326,6 +2326,7 @@ impl RustCord {
     pub fn dm_profile_panel(&mut self, ui: &mut Ui, user: &User) {
         self.want_profile(user.id, None);
         let effect = self.want_profile_effect(user.id, None);
+        let frame = self.want_profile_frame(user.id, None);
         if Some(user.id) != self.store.me_id() && !user.bot {
             self.api_get_once(&format!("note:{}", user.id), format!("/users/@me/notes/{}", user.id));
         }
@@ -2334,6 +2335,10 @@ impl RustCord {
         // Discord's redesigned sidebar: a card floating 8 px in from the chat
         // (2 px padding inside), "View Full Profile" pinned at its foot.
         let card = ui.max_rect().shrink(8.0);
+        let frame = self.profile_frame_shapes(ui.ctx(), card, frame, 510.0);
+        // (A frame pokes out over the panel's edges.)
+        let around = ui.painter().with_clip_rect(ui.ctx().screen_rect());
+        around.extend(frame.back);
         ui.painter().add(self.popout_shapes(card, user.id, None));
         let mut actions = Vec::new();
         let mut full_profile = false;
@@ -2368,6 +2373,7 @@ impl RustCord {
             let hovered = ui.rect_contains_pointer(card);
             self.paint_profile_effect(ui, card.shrink(2.0), sku, user.id.0, CardKind::Panel as u8, hovered);
         }
+        around.extend(frame.front);
         // 40 px, 16 px in: --background-mod-subtle with a faint edge.
         let button = Rect::from_min_max(footer.min + vec2(16.0, 16.0), footer.max - vec2(16.0, 16.0));
         let resp = ui.interact(button, egui::Id::new(("dm_view_full_profile", user.id.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -2420,6 +2426,7 @@ impl RustCord {
         let Some(p) = &self.profile else { return };
         let (user, guild, pos, opened) = (p.user.clone(), p.guild, p.pos, p.opened_frame);
         let effect = self.want_profile_effect(user.id, guild);
+        let worn_frame = self.want_profile_frame(user.id, guild);
         if Some(user.id) != self.store.me_id() && !user.bot {
             self.api_get_once(&format!("note:{}", user.id), format!("/users/@me/notes/{}", user.id));
         }
@@ -2439,6 +2446,7 @@ impl RustCord {
                 // (the click, left or right of it); again for the next person.
                 let leftwards = ctx.input(|i| i.pointer.press_origin()).is_some_and(|click| click.x > pos.x + POPOUT_W / 2.0);
                 motion::tag(ui, Motion::Slide(vec2(if leftwards { -10.0 } else { 10.0 }, 0.0)), user.id.0 ^ guild.map_or(0, |g| g.0.rotate_left(1)));
+                let behind = ui.painter().add(egui::Shape::Noop);
                 let bg_slot = ui.painter().add(egui::Shape::Noop);
                 let inset = self.popout_inset(user.id, guild);
                 let frame = Frame::none().rounding(8.0).show(ui, |ui| {
@@ -2451,6 +2459,9 @@ impl RustCord {
                     let hovered = ui.rect_contains_pointer(rect);
                     self.paint_profile_effect(ui, rect.shrink(inset), sku, opened, CardKind::Popout as u8, hovered);
                 }
+                let around = self.profile_frame_shapes(ctx, rect, worn_frame, 480.0);
+                ui.painter().set(behind, egui::Shape::Vec(around.back));
+                ui.painter().extend(around.front);
             });
         if out.edit_status {
             self.profile = None;
@@ -3414,6 +3425,7 @@ impl RustCord {
         }
         self.api_get_once(&format!("outbox:{}", user.id), format!("/content-inventory/users/{}/outbox", user.id));
         let effect = self.want_profile_effect(user.id, guild);
+        let frame = self.want_profile_frame(user.id, guild);
         let t = self.theme.clone();
         let screen = ctx.screen_rect();
         let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
@@ -3506,6 +3518,10 @@ impl RustCord {
             // The card: --shadow-medium under it; plain, --background-surface-high
             // with a faint outline.
             let card_top = Rounding { nw: 16.0, ne: 16.0, sw: 0.0, se: 0.0 };
+            // (Only a floating window has room for a frame around the card.)
+            let around = self.profile_frame_shapes(ctx, left, frame, 785.0);
+            let unclipped = ui.painter().with_clip_rect(screen);
+            unclipped.extend(around.back);
             ui.painter().with_clip_rect(modal).add(Shadow { offset: vec2(0.0, 4.0), blur: 8.0, spread: 0.0, color: Color32::from_black_alpha(41) }.as_shape(left, card_top));
             if self.card_theme(user.id, guild).is_none() {
                 ui.painter().rect(left, card_top, t.surface_high, Stroke::new(1.0_f32, overlay(0.04)));
@@ -3548,6 +3564,7 @@ impl RustCord {
                     ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                 }
             });
+            unclipped.extend(around.front);
 
             // Right: tabs.
             let right = Rect::from_min_max(pos2(left.right() + 32.0, left.top() + 20.0), pos2(modal.right() - pad - edge, modal.bottom() - 16.0));
@@ -3819,12 +3836,14 @@ impl RustCord {
         let key = (me, guild);
         let saved = self.profiles.insert(key, Ok(std::mem::take(profile)));
         let effect = self.want_profile_effect(me, guild);
+        let frame = self.want_profile_frame(me, guild);
         let ct = self.card_text_theme(me, guild);
         let bg = self.popout_background(me, guild);
         let mut draft = std::mem::take(&mut self.profile_editor.draft);
         let mut actions = Vec::new();
         let mut out = CardOut::default();
         let mut add_connection = false;
+        let behind = ui.painter().add(egui::Shape::Noop);
         let slot = ui.painter().add(egui::Shape::Noop);
         let card = ui.scope(|ui| {
             let Some(Ok(shown)) = self.profiles.get(&key) else { return };
@@ -3849,6 +3868,9 @@ impl RustCord {
             let hovered = ui.rect_contains_pointer(rect);
             self.paint_profile_effect(ui, rect, sku, 0, EDITOR_EFFECT_SLOT, hovered);
         }
+        let around = self.profile_frame_shapes(ui.ctx(), rect, frame, 0.0);
+        ui.painter().set(behind, egui::Shape::Vec(around.back));
+        ui.painter().extend(around.front);
         let shown = match saved {
             Some(saved) => self.profiles.insert(key, saved),
             None => self.profiles.remove(&key),

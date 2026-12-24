@@ -847,6 +847,11 @@ pub(crate) async fn run(
     getrandom::fill(&mut video_random).map_err(|_| "Voice random initialization failed")?;
     let mut video_sequence = u16::from_be_bytes([video_random[0], video_random[1]]);
     let mut rtx_sequence = u16::from_be_bytes([video_random[2], video_random[3]]);
+    // What was sent when, reported while the camera is on: the lips then fit the words.
+    let clock = crate::sent_clock::WallClock::new();
+    let mut sent_audio = crate::sent_clock::SentClock::new(48_000);
+    let mut sent_video = crate::sent_clock::SentClock::new(90_000);
+    let mut next_clock_report = Instant::now();
     let mut mixer = crate::mixer::Mixer::default();
     let tls = tls_connector()?;
     emit(Status::Connecting);
@@ -988,6 +993,7 @@ pub(crate) async fn run(
                 for packet in outgoing.next_batch(now, rate.target) {
                     let sealed = crypto.seal(&packet.header, &packet.payload)?;
                     udp_failures.send(socket, &sealed, "Camera UDP send failed")?;
+                    sent_video.sent(packet.payload.len());
                     if let Some(video) = &video {
                         video.stats.bytes(sealed.len());
                     }
@@ -1027,6 +1033,7 @@ pub(crate) async fn run(
                 let encrypted = dave.encrypt_h264(&normalized)?;
                 let packets = crate::video::packetize(&encrypted, &mut video_sequence, frame.timestamp, video_ssrc)?;
                 outgoing.queue(packets, Instant::now());
+                sent_video.captured(frame.captured, frame.timestamp);
                 outgoing_keyframe = frame.keyframe;
                 source.stats.frame();
             }
@@ -1316,6 +1323,8 @@ pub(crate) async fn run(
                     if let Some(socket) = &udp {
                         udp_failures.send(socket, &wire, "Voice UDP send failed")?;
                     }
+                    sent_audio.captured((now - crate::capture::AGE).into_std(), timestamp);
+                    sent_audio.sent(data.len());
                     sequence = sequence.wrapping_add(1);
                     if !active && silence == 0 {
                         json_send(&mut ws, speaking(false, ssrc)).await?;
@@ -1326,6 +1335,16 @@ pub(crate) async fn run(
                     }
                 }
                 timestamp = timestamp.wrapping_add(960);
+                if video_announced && now >= next_clock_report
+                    && let Some(crypto) = encryption.as_mut() && let Some(socket) = &udp
+                {
+                    for (sent, ssrc) in [(&sent_audio, ssrc), (&sent_video, video_ssrc)] {
+                        if let Some((header, body)) = sent.report(ssrc, &clock, now.into_std()) {
+                            udp_failures.send(socket, &crypto.seal_rtcp(&header, &body)?, "Camera clock report failed")?;
+                            next_clock_report = now + crate::sent_clock::INTERVAL;
+                        }
+                    }
+                }
                 if enabled && !control.deafened {
                     if stalled {
                         mixer.clear();

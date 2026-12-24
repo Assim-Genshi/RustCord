@@ -86,6 +86,13 @@ fn title_menu_id() -> egui::Id {
 }
 
 impl RustCord {
+    /// A voice channel's chat, without joining its call.
+    pub(super) fn open_voice_chat(&mut self, channel: Id) {
+        self.guild_pages.open = None;
+        self.select_channel(Some(channel));
+        self.golive_ui.chat_open = true;
+    }
+
     /// Right-click on a channel in the server's channel list.
     pub fn open_channel_menu(&mut self, channel: Id, at: Pos2) {
         self.server_menu = None;
@@ -421,11 +428,7 @@ impl RustCord {
                 // (Copied without a toast, as on Discord; the same for IDs.)
                 self.ctx.copy_text(format!("https://discord.com/channels/{g}/{ch}"));
             }
-            ChannelAct::OpenChat => {
-                self.guild_pages.open = None;
-                self.select_channel(Some(ch));
-                self.golive_ui.chat_open = true;
-            }
+            ChannelAct::OpenChat => self.open_voice_chat(ch),
             ChannelAct::Mute(secs) => {
                 // Discord folds a category as it mutes it.
                 if category {

@@ -221,7 +221,7 @@ impl RustCord {
             ui,
             t,
             if at.channel.is_some() {
-                "Customise your channel with integrations. Manage the webhooks and followed channels that post in it."
+                "Customise your server with integrations. Manage webhooks and followed channels that post into this channel."
             } else {
                 "Customise your server with integrations. Manage webhooks, followed channels and apps, as well as Twitch and YouTube settings for creators."
             },
@@ -308,7 +308,7 @@ impl RustCord {
             let (heading, text) = if followed {
                 ("No Followed Channels", "Follow an announcement channel from another server to have its updates posted here.")
             } else if at.channel.is_some() {
-                ("No Webhooks", "Create a webhook to let apps and websites post messages in this channel.")
+                ("No Webhooks", "Create a webhook to let apps and websites post messages to this server.")
             } else {
                 ("No Webhooks", "Create a webhook to let apps and websites post messages to this server.")
             };

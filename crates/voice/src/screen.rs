@@ -301,6 +301,8 @@ pub(crate) struct RawFrame {
 pub(crate) struct EncodedFrame {
     pub data: Vec<u8>,
     pub timestamp: u32,
+    /// When `timestamp` was, on this computer's clock.
+    pub captured: std::time::Instant,
     pub keyframe: bool,
 }
 
@@ -999,7 +1001,10 @@ fn encode_loop(
         }
         let frame = EncodedFrame {
             data,
-            timestamp: (origin.elapsed().as_micros() * 90 / 1000) as u32,
+            // When the picture was taken, not when its encoding ended: how long that took
+            // differs from picture to picture, and viewers pace them by this.
+            timestamp: (now.duration_since(origin).as_micros() * 90 / 1000) as u32,
+            captured: now,
             keyframe: is_keyframe,
         };
         if send.try_send(frame).is_err() {
