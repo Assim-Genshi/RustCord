@@ -923,7 +923,8 @@ struct MemberSearch {
 }
 
 impl MemberSearch {
-    const GAP: std::time::Duration = std::time::Duration::from_millis(500);
+    /// (Leaves room for everything else that goes there.)
+    const GAP: std::time::Duration = std::time::Duration::from_millis(750);
 
     /// When a search asked for at `now` goes (it takes the waiting one's place).
     fn at(&mut self, now: tokio::time::Instant) -> tokio::time::Instant {

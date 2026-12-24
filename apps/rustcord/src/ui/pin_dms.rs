@@ -11,7 +11,7 @@ use crate::style::{icon, icon_font, medium, Theme};
 use discord::model::Id;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, TextEdit, Ui};
 use rencord::plugins::pin_dms::{self, Group};
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 const MAX_NAME: usize = 40;
 
@@ -67,15 +67,31 @@ enum GroupAct {
 /// direct message, newest first; `own_order` keeps the order in the groups.
 fn entries(groups: &[Group], list: &[Id], own_order: bool, shown_closed: impl Fn(Id) -> bool) -> Vec<Entry> {
     let mut out = Vec::with_capacity(list.len() + groups.len() + 1);
+    // Where each grouped message is: which group, and its place in it.
+    let mut places: HashMap<Id, (usize, usize)> = HashMap::new();
     for (i, g) in groups.iter().enumerate() {
+        for (at, c) in g.channels.iter().enumerate() {
+            places.entry(*c).or_insert((i, at));
+        }
+    }
+    let mut inside: Vec<Vec<(usize, Id)>> = vec![Vec::new(); groups.len()];
+    let mut rest = Vec::new();
+    for c in list {
+        match places.get(c) {
+            Some(&(i, at)) if !groups[i].collapsed || shown_closed(*c) => inside[i].push((at, *c)),
+            Some(_) => {}
+            None => rest.push(Entry::Dm(*c)),
+        }
+    }
+    for (i, mut dms) in inside.into_iter().enumerate() {
+        if own_order {
+            dms.sort_unstable_by_key(|(at, _)| *at);
+        }
         out.push(Entry::Group(i));
-        let mut inside: Vec<Id> = if own_order { g.channels.clone() } else { list.iter().copied().filter(|c| g.channels.contains(c)).collect() };
-        inside.retain(|c| list.contains(c) && (!g.collapsed || shown_closed(*c)));
-        out.extend(inside.into_iter().map(Entry::Dm));
+        out.extend(dms.into_iter().map(|(_, c)| Entry::Dm(c)));
     }
     out.push(Entry::DirectMessages);
-    let grouped: HashSet<Id> = groups.iter().flat_map(|g| &g.channels).copied().collect();
-    out.extend(list.iter().copied().filter(|c| !grouped.contains(c)).map(Entry::Dm));
+    out.append(&mut rest);
     out
 }
 

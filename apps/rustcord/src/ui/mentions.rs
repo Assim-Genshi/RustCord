@@ -639,11 +639,17 @@ impl RustCord {
         Some(user_insert(&user, nick.as_deref(), &mut self.compose.picked))
     }
 
-    /// What a role or channel picked for a command's text option goes in as:
-    /// its name, or its mention when the name alone would become another's
-    /// (two channels of the same name) or nothing's.
-    pub(super) fn name_or_mention(&self, name: &str, mention: String, ch: Id) -> String {
-        if self.resolve_mentions(name, ch) == mention { name.to_string() } else { mention }
+    /// [`Self::resolve_mentions`] for a command's text: what was picked into it
+    /// (see `CommandOption::named`) comes first, whatever else has the name.
+    pub(super) fn resolve_picked(&self, text: &str, named: &[(char, String, String)], ch: Id) -> String {
+        let mut text = text.to_string();
+        for sigil in ['#', '@'] {
+            let names: Vec<(String, String)> = named.iter().filter(|n| n.0 == sigil).map(|n| (n.1.clone(), n.2.clone())).collect();
+            if !names.is_empty() {
+                text = replace_names(&text, sigil, &names);
+            }
+        }
+        self.resolve_mentions(&text, ch)
     }
 
     /// Where `text`'s "@name" and "#channel" are, as `resolve_mentions`

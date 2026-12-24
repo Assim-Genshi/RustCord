@@ -857,7 +857,10 @@ impl RustCord {
         let ringing = self.incoming_call().is_some();
         let writing = ringing
             && self.prefs.ctrl_enter_send
-            && ctx.memory(|m| m.focused()).is_some_and(|f| self.drafts.iter().any(|(ch, d)| f == super::translate_send::composer_id(*ch) && !d.trim().is_empty()));
+            && ctx.memory(|m| m.focused()).is_some_and(|f| {
+                let on = |ch: &Id| f == super::translate_send::composer_id(*ch);
+                self.drafts.iter().any(|(ch, d)| !d.trim().is_empty() && on(ch)) || self.uploads.iter().any(|(ch, u)| !u.is_empty() && on(ch))
+            });
         let chat_free = chat_key
             && signed_in
             && !combos
