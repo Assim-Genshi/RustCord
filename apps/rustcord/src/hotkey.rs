@@ -213,6 +213,7 @@ fn is_modifier_key(vk: u32) -> bool {
 
 /// The one left or right Shift, Ctrl or Alt down right now (for recording it
 /// as a shortcut on its own): `Some(0)` while more than one is.
+#[cfg(windows)]
 pub fn modifier_key_down() -> Option<u32> {
     // AltGr is Right Alt with a Left Ctrl that Windows adds.
     let right_alt = pressed(0xa5);
