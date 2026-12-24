@@ -391,11 +391,16 @@ pub struct GuildTrait {
     pub label: String,
 }
 
+/// Discord's CDN image extension for a hash: GIF for animated hashes (`a_...`),
+/// PNG for still ones.
+pub fn image_extension(hash: &str) -> &'static str {
+    if hash.starts_with("a_") { "gif" } else { "png" }
+}
+
 impl GuildProfile {
     pub fn icon_url(&self) -> Option<String> {
         let h = self.icon_hash.as_deref()?;
-        let ext = if h.starts_with("a_") { "gif" } else { "png" };
-        Some(format!("https://cdn.discordapp.com/icons/{}/{h}.{ext}?size=128", self.id))
+        Some(format!("https://cdn.discordapp.com/icons/{}/{h}.{}?size=128", self.id, image_extension(h)))
     }
 
     pub fn badge_url(&self) -> Option<String> {
@@ -403,7 +408,8 @@ impl GuildProfile {
     }
 
     pub fn banner_url(&self) -> Option<String> {
-        Some(format!("https://cdn.discordapp.com/discovery-splashes/{}/{}.png?size=600", self.id, self.custom_banner_hash.as_deref()?))
+        let h = self.custom_banner_hash.as_deref()?;
+        Some(format!("https://cdn.discordapp.com/discovery-splashes/{}/{h}.{}?size=600", self.id, image_extension(h)))
     }
 
     /// Brand colour as 0xRRGGBB.
@@ -801,8 +807,7 @@ impl UserProfile {
             .as_ref()
             .and_then(|p| p.banner.clone())
             .or_else(|| self.user.banner.clone())?;
-        let ext = if hash.starts_with("a_") { "gif" } else { "png" };
-        Some(format!("https://cdn.discordapp.com/banners/{}/{}.{ext}?size=600", self.user.id, hash))
+        Some(format!("https://cdn.discordapp.com/banners/{}/{hash}.{}?size=600", self.user.id, image_extension(&hash)))
     }
 
     pub fn accent_color(&self) -> Option<u32> {
@@ -1241,6 +1246,7 @@ impl Sticker {
 }
 
 impl Guild {
+    /// The server's still icon, at `size` px.
     pub fn icon_url(&self, size: u32) -> Option<String> {
         self.icon.as_ref().map(|hash| {
             format!(
@@ -1248,6 +1254,32 @@ impl Guild {
                 self.id, hash, size
             )
         })
+    }
+
+    /// The server's animated icon (`.gif` for an `a_` hash), else its still
+    /// icon, at `size` px.
+    pub fn icon_animated_url(&self, size: u32) -> Option<String> {
+        let hash = self.icon.as_deref()?;
+        Some(format!(
+            "https://cdn.discordapp.com/icons/{}/{}.{}?size={}",
+            self.id,
+            hash,
+            image_extension(hash),
+            size
+        ))
+    }
+
+    /// The server's banner (`.gif` for an `a_` hash, else `.png`), at `size`
+    /// px, when it has one.
+    pub fn banner_url(&self, size: u32) -> Option<String> {
+        let hash = self.banner.as_deref()?;
+        Some(format!(
+            "https://cdn.discordapp.com/banners/{}/{}.{}?size={}",
+            self.id,
+            hash,
+            image_extension(hash),
+            size
+        ))
     }
 }
 
