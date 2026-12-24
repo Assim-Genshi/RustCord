@@ -91,7 +91,7 @@ fn clamp_volume(volume: f32) -> f32 {
 /// within full scale. An odd trailing sample is ignored.
 fn downmix(stereo: &[f32], gain: f32, out: &mut Vec<f32>) {
     out.clear();
-    for pair in stereo.chunks_exact(2) {
+    for pair in stereo.as_chunks::<2>().0 {
         let sample = ((pair[0] + pair[1]) * 0.5 * gain).clamp(-1.0, 1.0);
         out.push(sample);
     }

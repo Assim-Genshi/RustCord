@@ -954,7 +954,7 @@ struct MicAppAudio {
 
 /// Start capturing `app` for the mic, reporting a failure as a toast.
 fn start_mic_app(call: Option<&voice::VoiceHandle>, gen: u64, channel: Id, app: String, volume: f32, em: &Emitter) -> Option<MicAppAudio> {
-    let Some(call) = call else { return None };
+    let call = call?;
     match call.start_app_audio(&app, volume) {
         Ok(audio) => Some(MicAppAudio { gen, channel, app, audio }),
         Err(e) => {

@@ -146,16 +146,11 @@ impl Soundboard {
 
 /// The other applications playing sound, listed off the UI thread for
 /// MicSoundboard's application picker.
+#[derive(Default)]
 pub struct MicApps {
     listing: Option<std::sync::mpsc::Receiver<Vec<String>>>,
     pub names: Vec<String>,
     listed: bool,
-}
-
-impl Default for MicApps {
-    fn default() -> Self {
-        Self { listing: None, names: Vec::new(), listed: false }
-    }
 }
 
 impl MicApps {

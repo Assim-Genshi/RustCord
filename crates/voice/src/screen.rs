@@ -395,7 +395,7 @@ pub(crate) fn start_app_audio(
     {
         audio_linux::available()?;
         let inner = audio_linux::Worker::start_selected(send, stop, ready, epoch, vec![app.to_string()])?;
-        return Ok(AppAudioWorker { inner });
+        Ok(AppAudioWorker { inner })
     }
     #[cfg(not(target_os = "linux"))]
     {
