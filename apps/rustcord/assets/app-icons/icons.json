@@ -1,0 +1,36 @@
+[
+  {
+    "id": "default",
+    "name": "Default",
+    "macos": "../icon-256.png",
+    "windows-and-linux": "../icon-256.png"
+  },
+  {
+    "id": "light",
+    "name": "Light",
+    "macos": "light.png",
+    "windows-and-linux": "light.png",
+    "macos_padded": true
+  },
+  {
+    "id": "dark",
+    "name": "Dark",
+    "macos": "dark.png",
+    "windows-and-linux": "dark.png",
+    "macos_padded": true
+  },
+  {
+    "id": "orange",
+    "name": "Orange",
+    "macos": "orange.png",
+    "windows-and-linux": "orange.png",
+    "macos_padded": true
+  },
+  {
+    "id": "orange-alt",
+    "name": "Orange Alt",
+    "macos": "orange-alt.png",
+    "windows-and-linux": "orange-alt.png",
+    "macos_padded": true
+  }
+]

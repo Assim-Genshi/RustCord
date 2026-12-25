@@ -96,16 +96,10 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[global_allocator]
 static GLOBAL: memprof::Prof = memprof::Prof;
 
-/// Window / taskbar icon: the blurple "R" (the .exe gets it from rustcord.rc).
+/// Window / taskbar icon: defaults to `icon-256.png` (the .exe gets it from rustcord.rc).
 #[cfg(not(target_os = "macos"))]
 fn app_icon() -> egui::IconData {
-    match image::load_from_memory(include_bytes!("../assets/icon-256.png")) {
-        Ok(img) => {
-            let rgba = img.to_rgba8();
-            egui::IconData { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() }
-        }
-        Err(_) => egui::IconData::default(),
-    }
+    features::saved_app_icon(paths::config_dir().as_deref()).icon_data()
 }
 
 // Keep the bundle's RustCord.icns in the Dock. An empty icon tells eframe

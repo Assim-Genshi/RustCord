@@ -85,6 +85,7 @@ pub mod sidebar;
 mod slash;
 mod typing_fx;
 pub mod ui_theme;
+pub mod app_icon;
 mod dock;
 pub mod layout;
 pub mod voice_menu;

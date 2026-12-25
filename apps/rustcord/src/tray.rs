@@ -76,9 +76,9 @@ pub struct Notification {
 }
 
 #[cfg(windows)]
-pub use win::{ask_other_to_show, ask_others_to_quit, clear_notifications, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, set_quitting, set_tray_state, taskbar_restarted, set_window_icons, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
+pub use win::{ask_other_to_show, ask_others_to_quit, clear_notifications, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_app_icon, set_badge, set_quitting, set_tray_state, taskbar_restarted, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
-pub use linux::{clear_notifications, notify, remove, set_notify_runtime, set_tray_state, start, take_notification_clicks};
+pub use linux::{clear_notifications, notify, remove, set_app_icon, set_notify_runtime, set_tray_state, start, take_notification_clicks};
 #[cfg(target_os = "linux")]
 mod appearance;
 #[cfg(target_os = "linux")]
@@ -109,8 +109,6 @@ pub fn is_foreground(_: isize) -> Option<bool> {
 pub fn take_keyboard_focus(_: isize) {}
 #[cfg(not(windows))]
 pub fn set_quitting() {}
-#[cfg(not(windows))]
-pub fn set_window_icons(_: isize) {}
 /// A desktop notification, silent: RustCord plays its own sound. Windows has
 /// one from the tray icon, Linux on the session bus; elsewhere the Dock badge
 /// is all there is.
@@ -156,6 +154,23 @@ pub fn set_badge(_: isize, badge: Badge) {
     };
     NSApplication::sharedApplication(mtm).dockTile().setBadgeLabel(label.as_deref());
 }
+
+/// macOS: replaces RustCord's Dock icon at runtime (`None` = Default).
+#[cfg(target_os = "macos")]
+pub fn set_app_icon(_: isize, png_bytes: Option<&'static [u8]>) {
+    use objc2::AnyThread;
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+    let bytes = png_bytes.unwrap_or_else(|| crate::ui::app_icon::default_spec().bytes);
+    let data = NSData::with_bytes(bytes);
+    let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else { return };
+    // SAFETY: called on the main thread with a valid NSImage.
+    unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image)) };
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+pub fn set_app_icon(_: isize, _: Option<&'static [u8]>) {}
 
 /// macOS: an Edit menu (Undo, Redo, Cut, Copy, Paste, Select All) in the
 /// menu bar. Web views (the login page, captchas) only get Cmd+C / Cmd+V
@@ -317,18 +332,24 @@ mod linux {
         }
     }
 
+    /// Which icon PNG the Linux tray uses (None = Default).
+    static CUSTOM_ICON: Mutex<Option<&'static [u8]>> = Mutex::new(None);
+
     /// RustCord's icon at the sizes panels ask for, in the state asked for
     /// (its red unread dot, its green call dot, its slash when muted): Discord's
     /// Windows tray icons, drawn into the pixmaps. A host scales whatever it
     /// gets, but a few exact sizes stay crisp.
     fn icon(kind: TrayIcon) -> Vec<ksni::Icon> {
-        static ICONS: OnceLock<[Vec<ksni::Icon>; 6]> = OnceLock::new();
-        ICONS.get_or_init(|| {
-            let base = match image::load_from_memory(include_bytes!("../assets/icon-256.png")) {
+        static CACHE: Mutex<Option<(usize, [Vec<ksni::Icon>; 6])>> = Mutex::new(None);
+        let bytes = CUSTOM_ICON.lock().ok().and_then(|g| *g).unwrap_or_else(|| crate::ui::app_icon::default_spec().bytes);
+        let key = bytes.as_ptr() as usize;
+        let Ok(mut cache) = CACHE.lock() else { return Vec::new() };
+        if cache.as_ref().is_none_or(|(k, _)| *k != key) {
+            let base = match image::load_from_memory(bytes) {
                 Ok(img) => img,
                 Err(e) => {
                     log::warn!("tray: couldn't decode the icon ({e})");
-                    return Default::default();
+                    return Vec::new();
                 }
             };
             let all: [Vec<ksni::Icon>; 6] = [TrayIcon::Normal, TrayIcon::Unread, TrayIcon::Connected, TrayIcon::Speaking, TrayIcon::Muted, TrayIcon::Deafened]
@@ -337,9 +358,21 @@ mod linux {
                 .collect::<Vec<_>>()
                 .try_into()
                 .unwrap_or_default();
-            all
-        })[kind as usize]
-            .clone()
+            *cache = Some((key, all));
+        }
+        cache.as_ref().map(|(_, all)| all[kind as usize].clone()).unwrap_or_default()
+    }
+
+    /// Replace the tray icon at runtime (`None` = Default).
+    pub fn set_app_icon(_: isize, png_bytes: Option<&'static [u8]>) {
+        if let Ok(mut slot) = CUSTOM_ICON.lock() {
+            *slot = png_bytes;
+        }
+        if let Some(guard) = TRAY.get().and_then(|t| t.lock().ok()) {
+            if let Some(handle) = guard.as_ref() {
+                let _ = handle.update(|_: &mut Tray| {});
+            }
+        }
     }
 
     /// One state of the tray icon at the sizes panels ask for. The picture is
@@ -1640,6 +1673,28 @@ mod win {
         (rows == n as i32).then_some(px)
     }
 
+    /// The custom app icon PNG currently picked in Settings (`None` = Default,
+    /// which uses the exe's multi-size icon resource).
+    static CUSTOM_ICON: Mutex<Option<&'static [u8]>> = Mutex::new(None);
+    /// Cached tray HICONs for each of Discord's six tray states.
+    static MADE: Mutex<[isize; 6]> = Mutex::new([0; 6]);
+    /// Custom window HICONs (`ICON_BIG`, `ICON_SMALL`) we created and own so
+    /// switching icons frees the previous pair instead of leaking GDI handles.
+    static WINDOW_ICONS: Mutex<[isize; 2]> = Mutex::new([0; 2]);
+
+    /// Decode `png_bytes` and scale it smoothly to `n`×`n` onto a `Canvas`.
+    fn png_canvas(png_bytes: &[u8], n: usize) -> Option<Canvas> {
+        let img = image::load_from_memory(png_bytes).ok()?;
+        let rgba = img.resize_exact(n as u32, n as u32, image::imageops::FilterType::Lanczos3).into_rgba8();
+        let mut cv = Canvas::new(n);
+        for (i, p) in rgba.as_raw().chunks_exact(4).enumerate() {
+            if p[3] > 0 {
+                cv.put(i % n, i / n, [p[0], p[1], p[2]], p[3] as f32 / 255.0);
+            }
+        }
+        Some(cv)
+    }
+
     /// Discord's red, of its tray's unread dot and slashes.
     const TRAY_RED: [u8; 3] = [0xf0, 0x47, 0x47];
 
@@ -1653,7 +1708,10 @@ mod win {
         let c = f / 2.0 - 0.5;
         match icon {
             Normal | Unread => {
-                if let Some(logo) = exe_icon_pixels(n) {
+                let custom = CUSTOM_ICON.lock().ok().and_then(|g| *g).and_then(|b| png_canvas(b, n));
+                if let Some(custom_cv) = custom {
+                    cv = custom_cv;
+                } else if let Some(logo) = exe_icon_pixels(n) {
                     for (i, p) in logo.chunks_exact(4).enumerate() {
                         cv.put(i % n, i / n, [p[2], p[1], p[0]], p[3] as f32 / 255.0);
                     }
@@ -1700,15 +1758,24 @@ mod win {
         cv
     }
 
-    /// The tray icon for `icon`, made the first time it is shown and kept
-    /// (six at most), so a state that flips often costs no drawing.
+    /// The tray icon for `icon`, cached per state until the app icon changes.
     fn tray_icon(icon: super::TrayIcon) -> HICON {
-        static MADE: [OnceLock<isize>; 6] = [const { OnceLock::new() }; 6];
-        *MADE[icon as usize].get_or_init(|| {
+        let Ok(mut made) = MADE.lock() else { return std::ptr::null_mut() };
+        let slot = &mut made[icon as usize];
+        if *slot == 0 {
             let n = small_icon_size();
-            // SAFETY: GDI and resource calls on objects made here; the icon is kept for good.
-            unsafe { (if icon == super::TrayIcon::Normal { exe_icon(n) } else { tray_canvas(icon, n).icon() }) as isize }
-        }) as HICON
+            let custom = CUSTOM_ICON.lock().ok().and_then(|g| *g);
+            // SAFETY: GDI and resource calls on objects made here; freed when
+            // replaced by `set_app_icon` or kept for the life of the process.
+            *slot = unsafe {
+                if icon == super::TrayIcon::Normal && custom.is_none() {
+                    exe_icon(n)
+                } else {
+                    tray_canvas(icon, n).icon()
+                }
+            } as isize;
+        }
+        *slot as HICON
     }
 
     /// What the tray shows now (the menu reads it when it opens).
@@ -1905,17 +1972,66 @@ mod win {
         }
     }
 
-    /// The window's taskbar / Alt+Tab (big) and title (small) icons, taken
-    /// from the exe's own icon at exactly the sizes Windows asks for: the
-    /// one eframe sets is a single 256 px image Windows scales down roughly.
-    pub fn set_window_icons(hwnd: isize) {
-        unsafe {
-            let hinst = GetModuleHandleW(std::ptr::null());
-            for (kind, cx, cy) in [(ICON_BIG, SM_CXICON, SM_CYICON), (ICON_SMALL, SM_CXSMICON, SM_CYSMICON)] {
-                let icon = LoadImageW(hinst, 1 as *const u16, IMAGE_ICON, GetSystemMetrics(cx), GetSystemMetrics(cy), LR_DEFAULTCOLOR);
-                if !icon.is_null() {
-                    SendMessageW(hwnd as HWND, WM_SETICON, kind as WPARAM, icon as LPARAM);
+    /// The window's taskbar / Alt+Tab (big) and title (small) icons, and the
+    /// tray's Normal / Unread icons: taken from the exe's multi-size icon
+    /// resource when `png_bytes` is `None` (Default), or smoothly scaled from
+    /// the picked PNG otherwise.
+    pub fn set_app_icon(hwnd: isize, png_bytes: Option<&'static [u8]>) {
+        if let Ok(mut slot) = CUSTOM_ICON.lock() {
+            *slot = png_bytes;
+        }
+        if hwnd != 0 {
+            let mut next = [0isize; 2];
+            unsafe {
+                let hinst = GetModuleHandleW(std::ptr::null());
+                for (slot, (kind, cx, cy)) in [(ICON_BIG, SM_CXICON, SM_CYICON), (ICON_SMALL, SM_CXSMICON, SM_CYSMICON)].into_iter().enumerate() {
+                    let (w, h) = (GetSystemMetrics(cx).max(1), GetSystemMetrics(cy).max(1));
+                    let (icon, owned) = match png_bytes.and_then(|b| png_canvas(b, w.max(h) as usize)) {
+                        Some(cv) => (cv.icon(), true),
+                        None => (LoadImageW(hinst, 1 as *const u16, IMAGE_ICON, w, h, LR_DEFAULTCOLOR) as HICON, false),
+                    };
+                    if !icon.is_null() {
+                        SendMessageW(hwnd as HWND, WM_SETICON, kind as WPARAM, icon as LPARAM);
+                        if owned {
+                            next[slot] = icon as isize;
+                        }
+                    }
                 }
+            }
+            if let Ok(mut prev) = WINDOW_ICONS.lock() {
+                for old in *prev {
+                    if old != 0 {
+                        // SAFETY: HICON previously created by `Canvas::icon` and now replaced.
+                        unsafe { DestroyIcon(old as HICON) };
+                    }
+                }
+                *prev = next;
+            }
+        }
+        // Rebuild the Normal and Unread tray icons and push to the live tray
+        // before destroying the previous handles.
+        let mut stale = [0isize; 2];
+        if let Ok(mut made) = MADE.lock() {
+            stale[0] = std::mem::replace(&mut made[super::TrayIcon::Normal as usize], 0);
+            stale[1] = std::mem::replace(&mut made[super::TrayIcon::Unread as usize], 0);
+        }
+        let tray_hwnd = TRAY_HWND.load(Ordering::Acquire);
+        if tray_hwnd != 0 {
+            let kind = STATE.lock().map(|s| s.icon()).unwrap_or(super::TrayIcon::Normal);
+            if matches!(kind, super::TrayIcon::Normal | super::TrayIcon::Unread) {
+                // SAFETY: updates our own tray icon with a newly built HICON.
+                unsafe {
+                    let mut nid = icon_data(tray_hwnd as HWND);
+                    nid.uFlags = NIF_ICON;
+                    nid.hIcon = tray_icon(kind);
+                    Shell_NotifyIconW(NIM_MODIFY, &nid);
+                }
+            }
+        }
+        for old in stale {
+            if old != 0 {
+                // SAFETY: tray no longer references this HICON.
+                unsafe { DestroyIcon(old as HICON) };
             }
         }
     }
