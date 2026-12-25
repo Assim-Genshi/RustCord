@@ -645,7 +645,7 @@ const fn page(tab: SettingsTab, label: &'static str, icon: &'static str, subs: &
 /// egui memory: the toggle keybind (`hotkey::Toggle`) being recorded.
 const TOGGLE_RECORDING: &str = "settings_toggle_recording";
 
-const SYSTEM_SECTIONS: &[&str] = if cfg!(any(windows, target_os = "linux")) { &["General", "Custom Keybinds", "Default Keybinds"] } else { &["Custom Keybinds", "Default Keybinds"] };
+const SYSTEM_SECTIONS: &[&str] = if cfg!(any(windows, target_os = "linux")) { &["General", "Game Mode", "Custom Keybinds", "Default Keybinds"] } else { &["Game Mode", "Custom Keybinds", "Default Keybinds"] };
 
 /// Voice & Video's sections.
 const VOICE_SECTIONS: &[&str] = &["Voice", "Camera", "Streaming", "Sounds", "Soundboard", "Advanced"];
@@ -3115,7 +3115,17 @@ impl RustCord {
                 }
             }
         }
-        section(ui, t, general, "Custom Keybinds");
+        section(ui, t, general, "Game Mode");
+        if let Some(v) = toggle_row(ui, t, "Game Mode / Tray Hibernation", "After 15 seconds minimized to the Tray or hidden in the notification area, pause RustCord's animations and release decoded picture, GIF and video caches. Voice calls, messages, sounds and Rich Presence keep running.", self.prefs.hibernation) {
+            self.prefs.hibernation = v;
+            self.save_prefs();
+        }
+        if let Some(v) = toggle_row(ui, t, "Hibernate During Fullscreen Games", "Also pause the interface and release decoded picture, GIF and video caches while a fullscreen game is in front. Voice calls, messages, sounds and Rich Presence keep running.", self.prefs.hibernate_on_game) {
+            self.prefs.hibernate_on_game = v;
+            self.save_prefs();
+        }
+
+        section(ui, t, general + 1, "Custom Keybinds");
         note(ui, t, "Keybinds are custom keyboard shortcuts that let you perform specific actions without needing to click through menus. The Push to Talk shortcut works in any app.");
         if let Some(v) = toggle_row(ui, t, "Push to Talk", "Send your microphone only while the shortcut is held (Voice & Video → Input Mode).", self.voice_ui.prefs.push_to_talk) {
             self.voice_ui.prefs.push_to_talk = v;
@@ -3130,7 +3140,7 @@ impl RustCord {
             note(ui, t, "These shortcuts work in any app.");
         }
 
-        section(ui, t, general + 1, "Default Keybinds");
+        section(ui, t, general + 2, "Default Keybinds");
         use super::shortcuts::{group_note, groups, hint, key_text, shortcut_combos, COMBOS_TOGGLE, MAC};
         note(ui, t, &crate::i18n::trf("RustCord's built-in keyboard shortcuts. {keys} shows them anywhere.", &[("keys", &hint(COMBOS_TOGGLE, MAC))]));
         note(ui, t, "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.");

@@ -128,6 +128,12 @@ impl Overlay {
         }
     }
 
+    /// Whether a game is in the window in front right now (the watch is kept
+    /// for Tray Hibernation's game trigger even when the overlay is off).
+    pub fn foreground_game(&self) -> bool {
+        self.watch.as_ref().and_then(sys::Watch::game).is_some()
+    }
+
     fn notice(&mut self, kind: NoticeKind, title: String, body: String, avatar: Option<ImageKey>) {
         self.next_notice += 1;
         if self.notices.len() >= MAX_NOTICES {
@@ -259,11 +265,13 @@ impl RustCord {
     /// send it what it shows when that changed.
     pub fn overlay_tick(&mut self, ctx: &egui::Context) {
         let on = self.voice_ui.prefs.game_overlay;
-        if on != self.overlay.watch.is_some() && !(on && self.overlay.watch_failed) {
+        // The watch also serves Game Mode / Tray Hibernation's game trigger.
+        let watch_wanted = on || (self.prefs.hibernation && self.prefs.hibernate_on_game);
+        if watch_wanted != self.overlay.watch.is_some() && !(watch_wanted && self.overlay.watch_failed) {
             // (Dropping the watch and the thread closes everything.)
             let o = &mut self.overlay;
             *o = Overlay { notices: std::mem::take(&mut o.notices), seen: std::mem::take(&mut o.seen), watch_failed: o.watch_failed, ..Default::default() };
-            if on {
+            if watch_wanted {
                 self.overlay.watch = sys::Watch::start(ctx);
                 self.overlay.watch_failed = self.overlay.watch.is_none();
             }
@@ -280,6 +288,22 @@ impl RustCord {
             }
         }
         let game = self.overlay.watch.as_ref().and_then(sys::Watch::game);
+        if !on {
+            // The overlay is off: keep only the watch (and its rules) for the
+            // hibernation game trigger; close and forget the overlay itself.
+            if self.overlay.window.is_some() {
+                self.overlay_thread(ctx, false);
+            }
+            if self.overlay.unlocked || self.overlay.target.is_some() || self.overlay.chat.is_some() || self.overlay.chat_closed || !self.overlay.recent_chats.is_empty() {
+                let watch = self.overlay.watch.take();
+                let watch_failed = self.overlay.watch_failed;
+                let notices = std::mem::take(&mut self.overlay.notices);
+                let seen = std::mem::take(&mut self.overlay.seen);
+                let rules = self.overlay.rules;
+                self.overlay = Overlay { watch, watch_failed, notices, seen, rules, ..Default::default() };
+            }
+            return;
+        }
         // A game leaving the front (Alt + Tab) takes the unlocked overlay
         // with it, as Discord's goes with its game.
         if game.is_none() && self.overlay.target.is_some() && self.overlay.unlocked {

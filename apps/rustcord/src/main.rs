@@ -55,6 +55,7 @@ mod paths;
 mod presence;
 mod shortcodes;
 mod spellcheck;
+mod hibernate;
 mod highlight;
 mod invites;
 mod hotkey;
