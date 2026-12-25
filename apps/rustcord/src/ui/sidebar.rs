@@ -459,14 +459,15 @@ fn rail_pill(ui: &Ui, t: &Theme, row: Rect, icon: Rect, h: f32) {
 
 /// A server's picture at `icon`. Grown by the Dock it is the bigger picture
 /// Discord's CDN has, once loaded (the 40 px one until then), so it stays sharp.
+/// Animated server icons go through the shared animation player.
 fn paint_rail_picture(ui: &Ui, icon: Rect, url: &str) -> bool {
     if icon.width() > 40.5 {
         let big = super::cdn_size(40.0 * super::dock::MAX * ui.ctx().pixels_per_point());
-        if super::paint_squircle_image(ui, icon, &super::sized(url, big)) {
+        if super::paint_squircle_image(ui, icon, &super::anim(&super::sized(url, big))) {
             return true;
         }
     }
-    super::paint_squircle_image(ui, icon, url)
+    super::paint_squircle_image(ui, icon, &super::anim(url))
 }
 
 /// The red count in a server icon's bottom-right corner (Discord: 16 px tall,
@@ -1041,7 +1042,12 @@ impl RustCord {
         for g in pending {
             // (Discord shows one once /users/@me/join-request-guilds has named it.)
             let Some(j) = self.store.join_request_guilds.get(&g) else { continue };
-            let url = j.icon.as_ref().map(|h| format!("https://cdn.discordapp.com/icons/{g}/{h}.png?size={icon_px}"));
+            let url = j.icon.as_ref().map(|h| {
+                format!(
+                    "https://cdn.discordapp.com/icons/{g}/{h}.{}?size={icon_px}",
+                    discord::model::image_extension(h)
+                )
+            });
             let name = j.name.clone();
             let r = server_icon(ui, t, IconArgs { home: false, selected: self.current_guild == Some(g), unread: false, mentions: 0, url, label: &acronym(&name), voice: false });
             if self.store.join_requests.get(&g).is_some_and(|q| q.status == "REJECTED") {
@@ -1248,7 +1254,11 @@ impl RustCord {
                 // Icons at the size they're drawn (40 px squircles): sharp, like Discord's.
                 let icon_px = super::cdn_size(40.0 * ui.ctx().pixels_per_point());
                 let icon_for = |store: &Store, g: Id| {
-                    store.guilds.get(&g).map(|gs| (gs.guild.icon_url(icon_px), gs.guild.name.clone())).unwrap_or((None, String::new()))
+                    store
+                        .guilds
+                        .get(&g)
+                        .map(|gs| (gs.guild.icon_animated_url(icon_px), gs.guild.name.clone()))
+                        .unwrap_or((None, String::new()))
                 };
                 let in_voice = self.store.guilds_in_voice();
                 let mentions_of = self.store.mentions_by_guild();
@@ -1386,7 +1396,19 @@ impl RustCord {
                         let unread = shown && ids.iter().any(|g| self.store.guild_unread(*g));
                         let mentions: u32 = ids.iter().map(guild_mentions).sum();
                         let plain = self.rencord.enabled(rencord::plugins::plain_folder_icon::ID).is_some();
-                        let icons: Vec<_> = if shown && !plain { ids.iter().map(|g| icon_for(&self.store, *g)).collect() } else { Vec::new() };
+                        let icons: Vec<_> = if shown && !plain {
+                            ids.iter()
+                                .map(|g| {
+                                    self.store
+                                        .guilds
+                                        .get(g)
+                                        .map(|gs| (gs.guild.icon_url(icon_px), gs.guild.name.clone()))
+                                        .unwrap_or((None, String::new()))
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
                         let r = folder_tile(ui, &t, fcolor, &icons, unread, mentions, plain);
                         if mentions > 0 {
                             mention_rects.push(r.rect);
@@ -1579,7 +1601,7 @@ impl RustCord {
                             .store
                             .guilds
                             .get(g)
-                            .map(|gs| (gs.guild.icon_url(icon_px), gs.guild.name.clone()))
+                            .map(|gs| (gs.guild.icon_animated_url(icon_px), gs.guild.name.clone()))
                             .unwrap_or((None, String::new()));
                         let mentions = self.store.guild_mentions(*g);
                         let r = server_icon(
@@ -1690,7 +1712,7 @@ impl RustCord {
         // What follows the pointer: the server's icon, or the folder's tile.
         let ghost = match dragged {
             RailDrag::Server(g) => self.store.guilds.get(&g).map(|gs| {
-                let url = gs.guild.icon_url(super::cdn_size(40.0 * ui.ctx().pixels_per_point()));
+                let url = gs.guild.icon_animated_url(super::cdn_size(40.0 * ui.ctx().pixels_per_point()));
                 (url, acronym(&gs.guild.name), None)
             }),
             RailDrag::Folder(f) => self.store.folders.iter().find(|x| x.id == Some(f)).map(|x| {
@@ -1785,7 +1807,7 @@ impl RustCord {
                 if let Some(color) = folder_color {
                     super::fill_squircle(ui.painter(), rect, color.gamma_multiply(0.4));
                     ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon::FOLDER, icon_font(22.0), color);
-                } else if !url.as_deref().is_some_and(|url| super::paint_squircle_image(ui, rect, url)) {
+                } else if !url.as_deref().is_some_and(|url| super::paint_squircle_image(ui, rect, &super::anim(url))) {
                     super::fill_squircle(ui.painter(), rect, t.accent);
                     ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, crate::style::medium(16.0), Color32::WHITE);
                 }

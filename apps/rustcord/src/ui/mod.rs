@@ -1362,6 +1362,12 @@ fn theme_overlay_shapes(ctx: &egui::Context, rect: Rect, rounding: f32, overlay:
     Some(vec![egui::Shape::mesh(mesh), egui::Shape::rect_filled(rect, rounding, overlay)])
 }
 
+/// A server's icon to draw: its animated GIF through the shared animation
+/// player while animations play, its still PNG otherwise.
+pub fn guild_icon_uri(guild: &discord::model::Guild, size: u32) -> Option<String> {
+    guild.icon_animated_url(size).map(|url| anim(&url))
+}
+
 /// A user's avatar to draw: an animated one plays while `playing` (Discord
 /// plays them on hover, and always in profiles), still otherwise.
 pub fn avatar_uri(user: &discord::model::User, size: u32, playing: bool) -> String {
@@ -3509,6 +3515,31 @@ pub fn modal_border(t: &Theme) -> Color32 {
 /// 1132 px wide (`window.innerWidth >= 1132` in its web app).
 pub fn dm_profile_fits(ctx: &egui::Context) -> bool {
     ctx.screen_rect().width() >= 1132.0
+}
+
+#[cfg(test)]
+mod animation_url_tests {
+    use super::anim_if;
+
+    #[test]
+    fn paused_gifs_fall_back_to_still_pngs() {
+        assert_eq!(
+            anim_if("https://cdn.discordapp.com/icons/42/a_icon.gif?size=128", false),
+            "https://cdn.discordapp.com/icons/42/a_icon.png?size=128"
+        );
+        assert_eq!(
+            anim_if("https://cdn.discordapp.com/banners/42/a_banner.gif?size=480", false),
+            "https://cdn.discordapp.com/banners/42/a_banner.png?size=480"
+        );
+        assert_eq!(
+            anim_if("https://cdn.discordapp.com/icons/42/icon.png?size=128", false),
+            "https://cdn.discordapp.com/icons/42/icon.png?size=128"
+        );
+        assert_eq!(
+            anim_if("https://example.com/a.gif", false),
+            "https://example.com/a.gif#still"
+        );
+    }
 }
 
 #[cfg(test)]

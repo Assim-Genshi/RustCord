@@ -500,7 +500,7 @@ impl RustCord {
         egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), banner.size())).rounding(top).paint_at(ui, banner);
         if has("DISCOVERABLE") {
             if let Some(url) = p.banner_url() {
-                super::paint_cover(ui, banner, &url, top);
+                super::paint_cover(ui, banner, &super::anim(&url), top);
             }
         }
         // Icon: 64 px in a 70 px frame of the card's colour, over the edge.
