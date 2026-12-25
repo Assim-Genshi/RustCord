@@ -162,11 +162,16 @@ pub fn set_app_icon(_: isize, png_bytes: Option<&'static [u8]>) {
     use objc2_app_kit::{NSApplication, NSImage};
     use objc2_foundation::NSData;
     let Some(mtm) = objc2::MainThreadMarker::new() else { return };
-    let bytes = png_bytes.unwrap_or_else(|| crate::ui::app_icon::default_spec().bytes);
+    let app = NSApplication::sharedApplication(mtm);
+    let Some(bytes) = png_bytes else {
+        // SAFETY: called on the main thread; nil restores the bundle's own icon.
+        unsafe { app.setApplicationIconImage(None) };
+        return;
+    };
     let data = NSData::with_bytes(bytes);
     let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else { return };
     // SAFETY: called on the main thread with a valid NSImage.
-    unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image)) };
+    unsafe { app.setApplicationIconImage(Some(&image)) };
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -1678,8 +1683,9 @@ mod win {
     static CUSTOM_ICON: Mutex<Option<&'static [u8]>> = Mutex::new(None);
     /// Cached tray HICONs for each of Discord's six tray states.
     static MADE: Mutex<[isize; 6]> = Mutex::new([0; 6]);
-    /// Custom window HICONs (`ICON_BIG`, `ICON_SMALL`) we created and own so
-    /// switching icons frees the previous pair instead of leaking GDI handles.
+    /// Custom window HICONs (`ICON_BIG`, `ICON_SMALL`) created and owned by
+    /// RustCord so switching icons frees the previous pair instead of leaking
+    /// GDI handles.
     static WINDOW_ICONS: Mutex<[isize; 2]> = Mutex::new([0; 2]);
 
     /// Decode `png_bytes` and scale it smoothly to `n`×`n` onto a `Canvas`.
@@ -2019,7 +2025,7 @@ mod win {
         if tray_hwnd != 0 {
             let kind = STATE.lock().map(|s| s.icon()).unwrap_or(super::TrayIcon::Normal);
             if matches!(kind, super::TrayIcon::Normal | super::TrayIcon::Unread) {
-                // SAFETY: updates our own tray icon with a newly built HICON.
+                // SAFETY: updates RustCord's own tray icon with a newly built HICON.
                 unsafe {
                     let mut nid = icon_data(tray_hwnd as HWND);
                     nid.uFlags = NIF_ICON;
