@@ -109,7 +109,7 @@ impl RustCord {
             let hint = trf("Message {name}", &[("name", &self.chat_title(channel))]);
             let field = Frame::none().fill(super::select::field_fill(&t)).rounding(8.0).inner_margin(egui::Margin::symmetric(12.0, 9.0));
             let typed = field
-                .show(ui, |ui| ui.add(TextEdit::singleline(&mut draft).id_salt("game_mode_input").frame(false).desired_width(f32::INFINITY).font(egui::FontId::proportional(15.0)).text_color(t.text_normal).hint_text(hint)))
+                .show(ui, |ui| ui.add(TextEdit::singleline(&mut draft).id_salt("game_mode_input").frame(false).desired_width(f32::INFINITY).font(egui::FontId::proportional(15.0)).text_color(t.text_normal).hint_text(egui::RichText::new(hint).color(t.text_muted))))
                 .inner;
             if typed.changed() {
                 self.nav_dirty.set(Some(std::time::Instant::now()));

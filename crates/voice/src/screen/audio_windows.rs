@@ -371,16 +371,12 @@ mod native {
         }
         let mut told = false;
         while !input.stopped() {
-            if let Some(pid) = find_app(app) {
-                if let Ok(process) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
-                    let sink = Alive { input, process: unsafe { OwnedHandle::from_raw_handle(process.0) } };
-                    let result = capture(&sink, pid, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, &mut None);
-                    if let Err(error) = result {
-                        if !told && !sink.stopped() {
-                            told = true;
-                            log::warn!("voice: '{app}' can't be captured for the mic ({error})");
-                        }
-                    }
+            if let Some(pid) = find_app(app) && let Ok(process) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
+                let sink = Alive { input, process: unsafe { OwnedHandle::from_raw_handle(process.0) } };
+                let result = capture(&sink, pid, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, &mut None);
+                if let Err(error) = result && !told && !sink.stopped() {
+                    told = true;
+                    log::warn!("voice: '{app}' can't be captured for the mic ({error})");
                 }
             }
             // Not running, or closed: looked for again every 2 s.

@@ -158,7 +158,8 @@ flatpak build-bundle flatpak-repo RustCord-<version>-linux-x86_64.flatpak app.ru
 
 Like the AppImage, it doesn't update itself (RustCord's updater only replaces the `install.sh`
 copy); a Flatpak installed from a repository is updated by `flatpak update`.
-The build downloads the Rust crates `Cargo.lock` names, so it needs the internet.
+The build needs flatpak-builder 1.4 or newer, and the internet: it downloads the Rust crates
+`Cargo.lock` names.
 
 #### On Arch: the AUR instead
 
