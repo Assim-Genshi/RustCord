@@ -206,6 +206,9 @@ pub enum Command {
     /// The games' Rich Presence activities now (application ID, RPC activity):
     /// resolved (name, images) and put in your presence. Empty clears them.
     RpcActivities(Vec<(String, serde_json::Value)>),
+    /// CustomRPC's activity (Vencord's local Activity shape): its pictures
+    /// are resolved and put in your presence; None clears it.
+    CustomActivity(Option<serde_json::Value>),
     /// The game detected running (`crate::games`) as a presence activity; None clears it.
     DetectedGame(Option<serde_json::Value>),
     /// Download Discord's list of detectable games (sending the saved list's ETag) and save it.
@@ -1041,6 +1044,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     // put its token or its track into the next one's.
     let spotify_login = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let rpc_gen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    // CustomRPC's own generation: its activity takes the same asset maps as
+    // games' Rich Presence, but resolving one must not cancel the other.
+    let custom_gen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     // Your status is saved one change at a time, and only the newest of those
     // waiting: (how many were asked for, whose turn it is).
     let mut status_saves: std::sync::Arc<(std::sync::atomic::AtomicU64, tokio::sync::Mutex<()>)> = Default::default();
@@ -1105,6 +1111,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 // nor are the games' activities still being looked up for it.
                 spotify_login.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 rpc_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                custom_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if let Ok(mut c) = spotify_token.lock() {
                     *c = None;
                 }
@@ -1535,51 +1542,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                                 n
                             }
                         };
-                        // Image URLs become Discord "external assets" (mp:external/…).
-                        let asked = |u: &String| assets.lock().map(|a| a.contains_key(u)).unwrap_or(true) || failed.lock().map(|f| f.contains(u)).unwrap_or(true);
-                        let wanted: Vec<String> = crate::rpc::image_urls(activity).into_iter().filter(|u| !asked(u)).collect();
-                        if !wanted.is_empty() {
-                            let body = serde_json::json!({ "urls": wanted });
-                            let answer = http.request(reqwest::Method::POST, &format!("/applications/{client_id}/external-assets"), Some(body)).await;
-                            if let (Ok(v), Ok(mut a)) = (&answer, assets.lock()) {
-                                for item in v.as_array().into_iter().flatten() {
-                                    if let (Some(url), Some(path)) = (item["url"].as_str(), item["external_asset_path"].as_str()) {
-                                        a.insert(url.to_string(), format!("mp:{path}"));
-                                    }
-                                }
-                            }
-                            let resolved = assets.lock().map(|a| a.clone()).unwrap_or_default();
-                            if let Ok(mut f) = failed.lock() {
-                                f.extend(wanted.into_iter().filter(|u| !resolved.contains_key(u)));
-                            }
-                        }
-                        let mut map = assets.lock().map(|a| a.clone()).unwrap_or_default();
-                        // Pictures named by key ("map_forest"): the gateway wants
-                        // the asset's ID, from the application's asset list.
-                        if crate::rpc::names_asset_keys(activity) {
-                            let known = asset_ids.lock().ok().and_then(|m| m.get(client_id).cloned());
-                            let ids = match known {
-                                Some(ids) => ids,
-                                None => match http.request(reqwest::Method::GET, &format!("/oauth2/applications/{client_id}/assets"), None).await {
-                                    Ok(v) => {
-                                        let ids = crate::rpc::asset_ids(&v);
-                                        if let Ok(mut m) = asset_ids.lock() {
-                                            m.insert(client_id.clone(), ids.clone());
-                                        }
-                                        ids
-                                    }
-                                    Err(e) => {
-                                        log::warn!("rpc: couldn't list application {client_id}'s assets: {e:#}");
-                                        // (Not asked again: none, from now on.)
-                                        if let Ok(mut m) = asset_ids.lock() {
-                                            m.insert(client_id.clone(), Default::default());
-                                        }
-                                        Default::default()
-                                    }
-                                },
-                            };
-                            map.extend(ids);
-                        }
+                        // Image URLs become Discord "external assets" (mp:external/…),
+                        // and picture keys the application's asset IDs.
+                        let map = resolve_rpc_assets(&http, client_id, activity, &assets, &asset_ids, &failed).await;
                         out.push(crate::rpc::to_gateway(client_id, &name, activity, &map));
                     }
                     // (Checked under the lock a login's fresh presence takes: a
@@ -1590,6 +1555,29 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                         }
                         log::info!("rpc: {} game activit{} in presence", out.len(), if out.len() == 1 { "y" } else { "ies" });
                         p.set_games(out);
+                    }
+                });
+            }
+            Command::CustomActivity(activity) => {
+                use std::sync::atomic::Ordering::SeqCst;
+                let gen = custom_gen.fetch_add(1, SeqCst) + 1;
+                let Some(activity) = activity else {
+                    if let Ok(mut p) = presence.lock() {
+                        p.set_custom_rpc(None);
+                    }
+                    continue;
+                };
+                let (http, presence) = (http.clone(), presence.clone());
+                let (gen_now, assets, asset_ids, failed) = (custom_gen.clone(), rpc_assets.clone(), rpc_asset_ids.clone(), rpc_assets_failed.clone());
+                tokio::spawn(async move {
+                    let client_id = activity["application_id"].as_str().unwrap_or("0").to_string();
+                    let map = resolve_rpc_assets(&http, &client_id, &activity, &assets, &asset_ids, &failed).await;
+                    let out = crate::rpc::custom_to_gateway(&activity, &map);
+                    if let Ok(mut p) = presence.lock() {
+                        if gen_now.load(SeqCst) != gen {
+                            return;
+                        }
+                        p.set_custom_rpc(Some(out));
                     }
                 });
             }
@@ -1632,6 +1620,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             Command::HideActivities => {
                 spotify_login.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 rpc_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                custom_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if let Ok(mut s) = spotify_now.lock() {
                     *s = None;
                 }
@@ -2309,6 +2298,66 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             }
         }
     }
+}
+
+/// Resolve an RPC activity's pictures for the gateway: image URLs become
+/// Discord external assets at `/applications/{id}/external-assets` (cached,
+/// and failures aren't asked for again), and asset keys become the
+/// application's asset IDs from `/oauth2/applications/{id}/assets`. Shared by
+/// games' Rich Presence and CustomRPC.
+async fn resolve_rpc_assets(
+    http: &discord::Http,
+    client_id: &str,
+    activity: &serde_json::Value,
+    assets: &std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+    asset_ids: &std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, std::collections::HashMap<String, String>>>>,
+    failed: &std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+) -> std::collections::HashMap<String, String> {
+    let asked = |u: &String| assets.lock().map(|a| a.contains_key(u)).unwrap_or(true) || failed.lock().map(|f| f.contains(u)).unwrap_or(true);
+    let wanted: Vec<String> = crate::rpc::image_urls(activity).into_iter().filter(|u| !asked(u)).collect();
+    if !wanted.is_empty() {
+        let body = serde_json::json!({ "urls": wanted });
+        let answer = http.request(reqwest::Method::POST, &format!("/applications/{client_id}/external-assets"), Some(body)).await;
+        if let (Ok(v), Ok(mut a)) = (&answer, assets.lock()) {
+            for item in v.as_array().into_iter().flatten() {
+                if let (Some(url), Some(path)) = (item["url"].as_str(), item["external_asset_path"].as_str()) {
+                    a.insert(url.to_string(), format!("mp:{path}"));
+                }
+            }
+        }
+        let resolved = assets.lock().map(|a| a.clone()).unwrap_or_default();
+        if let Ok(mut f) = failed.lock() {
+            f.extend(wanted.into_iter().filter(|u| !resolved.contains_key(u)));
+        }
+    }
+    let mut map = assets.lock().map(|a| a.clone()).unwrap_or_default();
+    // Pictures named by key ("map_forest"): the gateway wants the asset's ID,
+    // from the application's asset list.
+    if crate::rpc::names_asset_keys(activity) {
+        let known = asset_ids.lock().ok().and_then(|m| m.get(client_id).cloned());
+        let ids = match known {
+            Some(ids) => ids,
+            None => match http.request(reqwest::Method::GET, &format!("/oauth2/applications/{client_id}/assets"), None).await {
+                Ok(v) => {
+                    let ids = crate::rpc::asset_ids(&v);
+                    if let Ok(mut m) = asset_ids.lock() {
+                        m.insert(client_id.to_string(), ids.clone());
+                    }
+                    ids
+                }
+                Err(e) => {
+                    log::warn!("rpc: couldn't list application {client_id}'s assets: {e:#}");
+                    // (Not asked again: none, from now on.)
+                    if let Ok(mut m) = asset_ids.lock() {
+                        m.insert(client_id.to_string(), Default::default());
+                    }
+                    Default::default()
+                }
+            },
+        };
+        map.extend(ids);
+    }
+    map
 }
 
 /// Discord's list of detectable games, as Discord's apps ask for it (with

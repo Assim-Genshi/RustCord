@@ -667,6 +667,10 @@ pub struct RustCord {
     /// change held back by that limit is due.
     pub rpc_sends: std::collections::VecDeque<Instant>,
     pub rpc_due: Option<Instant>,
+    /// CustomRPC's activity as built from the plugin's settings, and what was
+    /// last sent to the backend (None: nothing to show).
+    pub custom_rpc_built: Option<serde_json::Value>,
+    pub custom_rpc_sent: Option<serde_json::Value>,
     /// Your Discord settings didn't load: when to ask again, and how many
     /// tries failed (activity isn't shared until they're known).
     pub settings_retry: Option<(Instant, u32)>,
@@ -1172,6 +1176,8 @@ impl RustCord {
             do_not_track_was: false,
             rpc_sends: Default::default(),
             rpc_due: None,
+            custom_rpc_built: None,
+            custom_rpc_sent: None,
             settings_retry: None,
             games: Default::default(),
             auto_status_seen: false,
@@ -1406,6 +1412,10 @@ impl RustCord {
         self.save_nav();
         self.leave_voice();
         self.reset_session();
+        // CustomRPC never carries over to another account or a logged-out screen.
+        self.custom_rpc_built = None;
+        self.custom_rpc_sent = None;
+        self.backend.send(Command::CustomActivity(None));
         self.close_session_ui();
         self.forget_loaded();
         // Unlike Ctrl+R (`refresh`), nothing staged stays: files attached in a
@@ -2647,6 +2657,9 @@ impl RustCord {
                 self.spotify_at = None;
                 self.soundcloud_sent = None;
                 self.sync_rpc_presence();
+                // CustomRPC starts afresh with the session (timestamps too).
+                self.custom_rpc_sent = None;
+                self.custom_rpc_refresh();
                 self.restore_ready_nav(false);
                 // (So is the one for the server of the call you're in.)
                 if let Some(guild) = self.voice.as_ref().and_then(|v| v.guild) {

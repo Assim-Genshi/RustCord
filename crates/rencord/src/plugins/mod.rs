@@ -79,6 +79,7 @@ pub use voice_chat_double_click::VoiceChatDoubleClick;
 pub use voice_messages::VoiceMessages;
 
 pub mod copy_user_urls;
+pub mod custom_rpc;
 pub mod copy_emoji_markdown;
 pub mod voice_download;
 pub mod always_expand_roles;
@@ -172,6 +173,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(auto_dnd_while_playing::AutoDNDWhilePlaying),
         Box::new(one_ping_per_dm::OnePingPerDM),
         Box::new(streamer_mode_on_stream::StreamerModeOnStream),
+        Box::new(custom_rpc::CustomRpc),
         Box::new(DoNotTrack),
         Box::new(BetterSessions),
     ]
@@ -184,7 +186,7 @@ mod port_tests {
     #[test]
     fn new_ports_are_registered_once_and_off_by_default() {
         let entries = builtin();
-        for id in ["CopyUserURLs", "CopyEmojiMarkdown", "VoiceDownload", "AlwaysExpandRoles", "ForceOwnerCrown", "BetterRoleDot", "PlainFolderIcon", "NoServerEmojis", "QuickMention", "NoTypingAnimation", "BetterSessions"] {
+        for id in ["CopyUserURLs", "CopyEmojiMarkdown", "VoiceDownload", "AlwaysExpandRoles", "ForceOwnerCrown", "BetterRoleDot", "PlainFolderIcon", "NoServerEmojis", "QuickMention", "NoTypingAnimation", "BetterSessions", "CustomRPC"] {
             let mut matches = entries.iter().map(|p| p.meta()).filter(|meta| meta.id == id);
             let meta = matches.next().expect("registered");
             assert!(matches.next().is_none());
