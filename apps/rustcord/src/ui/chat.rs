@@ -213,6 +213,9 @@ fn text_px() -> f32 {
 /// for `lang`, wrapped at `wrap` (None: one row per line).
 pub(super) fn code_job(t: &crate::style::Theme, lang: &str, code: &str, line_height: f32, wrap: Option<f32>) -> egui::text::LayoutJob {
     use crate::highlight::Tok;
+    if lang.trim().eq_ignore_ascii_case("ansi") {
+        return crate::ansi::job(t, code, line_height, wrap);
+    }
     let s = &t.syntax;
     let font = FontId::monospace(14.0);
     let mut job = egui::text::LayoutJob::default();
