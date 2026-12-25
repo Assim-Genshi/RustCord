@@ -184,6 +184,9 @@ pub enum Command {
     /// A soundboard sound for your outgoing voice (the MicSoundboard plugin):
     /// mono 48 kHz samples, volume applied, for the call `gen` in `channel` only.
     VoiceMicSound { gen: u64, channel: Id, sound: std::sync::Arc<[f32]> },
+    /// Live application audio for your outgoing voice (the MicSoundboard plugin):
+    /// capture `app` at `volume`, or stop with `None`, for the call `gen` in `channel`.
+    VoiceMicApp { gen: u64, channel: Id, app: Option<String>, volume: f32 },
     /// Look at what your Spotify is playing and put it in (or take it out of) your
     /// presence (when the Spotify connection's "Display Spotify as your status" is on).
     SpotifyPoll { user: Id, fresh: bool },
@@ -941,6 +944,27 @@ impl MemberSearch {
     }
 }
 
+/// The MicSoundboard plugin's live application audio in the running call.
+struct MicAppAudio {
+    gen: u64,
+    channel: Id,
+    app: String,
+    audio: voice::AppAudio,
+}
+
+/// Start capturing `app` for the mic, reporting a failure as a toast.
+fn start_mic_app(call: Option<&voice::VoiceHandle>, gen: u64, channel: Id, app: String, volume: f32, em: &Emitter) -> Option<MicAppAudio> {
+    let call = call?;
+    match call.start_app_audio(&app, volume) {
+        Ok(audio) => Some(MicAppAudio { gen, channel, app, audio }),
+        Err(e) => {
+            log::warn!("voice: couldn't capture '{app}' for the mic: {e}");
+            em.emit(Event::Error(crate::i18n::trf("Couldn't capture audio from {app}: {e}", &[("app", &app), ("e", &e)])));
+            None
+        }
+    }
+}
+
 async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     load_client_identity();
     #[cfg(windows)]
@@ -964,6 +988,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     // Which call that is, as the app counts them.
     let mut call_gen = 0;
     let mut voice_where: Option<(Option<Id>, Id, bool, bool)> = None;
+    // MicSoundboard's live application audio: the running capture and what was last asked for.
+    let mut mic_app: Option<MicAppAudio> = None;
+    let mut mic_app_wanted: Option<(u64, Id, String, f32)> = None;
     let mut suppressed = false;
     // Your camera is on in the call (voice states say so: `self_video`).
     let mut video_on = false;
@@ -1459,6 +1486,12 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 em.emit(Event::CameraFeeds(feeds));
                 call = Some(handle);
                 call_gen = gen;
+                mic_app = None;
+                if let Some((g, ch, app, volume)) = mic_app_wanted.clone() {
+                    if g == gen && voice_where.is_some_and(|w| w.1 == ch) {
+                        mic_app = start_mic_app(call.as_ref(), g, ch, app, volume, &em);
+                    }
+                }
             }
             Command::RpcUser(user) => {
                 if user.is_null() {
@@ -1584,6 +1617,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             }
             Command::VoiceDisconnect => {
                 toggles = VoiceToggles::default();
+                mic_app = None;
+                mic_app_wanted = None;
                 if let Some(c) = call.take() {
                     c.disconnect();
                 }
@@ -1764,6 +1799,27 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 let there = gen == call_gen && voice_where.is_some_and(|w| w.1 == channel);
                 if !there || !call.as_ref().is_some_and(|c| c.play_mic_sound(sound)) {
                     log::info!("voice: a soundboard sound for the mic was dropped (another call, no call audio, or too many waiting)");
+                }
+            }
+            Command::VoiceMicApp { gen, channel, app, volume } => {
+                let app = app.map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
+                mic_app_wanted = app.map(|app| (gen, channel, app, volume));
+                let wanted = mic_app_wanted
+                    .as_ref()
+                    .filter(|(g, c, ..)| *g == call_gen && voice_where.is_some_and(|w| w.1 == *c));
+                let same = match (&mic_app, wanted) {
+                    (Some(running), Some((g, c, app, _))) => running.gen == *g && running.channel == *c && running.app == *app,
+                    _ => false,
+                };
+                if same {
+                    if let (Some(running), Some((_, _, _, volume))) = (mic_app.as_ref(), wanted) {
+                        running.audio.set_volume(*volume);
+                    }
+                } else {
+                    mic_app = None;
+                    if let Some((g, c, app, volume)) = wanted.cloned() {
+                        mic_app = start_mic_app(call.as_ref(), g, c, app, volume, &em);
+                    }
                 }
             }
             Command::VoiceSelfState { mute, deaf } => {
