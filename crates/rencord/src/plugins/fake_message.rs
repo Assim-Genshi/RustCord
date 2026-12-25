@@ -349,6 +349,12 @@ fn option<'a>(opts: &'a [(&str, String)], key: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
+/// Whether `text` is one of these commands, or looks like the start of one (or a misspelt
+/// one): with the plugin on, none of it may reach Discord.
+pub fn looks_like_command(text: &str) -> bool {
+    text.trim_start().get(..5).is_some_and(|start| start.eq_ignore_ascii_case("/fake"))
+}
+
 /// Parse `/fakemessage ...` or `/fakecall ...` typed in the chat box.
 pub fn parse_command(text: &str) -> Option<FakeCommand> {
     let text = text.trim();
@@ -736,6 +742,16 @@ mod tests {
             assert!(r.fake_messages(Id(9)).is_empty());
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn commands_are_known_however_they_are_typed() {
+        for text in ["/fakemessage user: bob content: hi", "  /FakeCall", "/fakemesage oops", "/FAKE"] {
+            assert!(looks_like_command(text), "{text}");
+        }
+        for text in ["/fak", "fake", "hello /fakemessage", "", "/fàke"] {
+            assert!(!looks_like_command(text), "{text}");
+        }
     }
 
     #[test]

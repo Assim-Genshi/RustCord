@@ -14,6 +14,7 @@ use super::plugin_search;
 use super::{paint_avatar, toggle_switch};
 use crate::app::{RustCord, SettingsTab};
 use crate::dates::Clock;
+use crate::hibernate::GameMode;
 use crate::style::{bold_font, icon, icon_font, overlay, Theme};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, CollapsingHeader, Color32, FontId, Frame, Grid, Key, Layout, Margin, Order, Rect, RichText,
@@ -3122,12 +3123,15 @@ impl RustCord {
             }
         }
         section(ui, t, general, "Game Mode");
-        if let Some(v) = toggle_row(ui, t, "Game Mode / Tray Hibernation", "After 15 seconds minimized to the Tray or hidden in the notification area, pause RustCord's animations and release decoded picture, GIF and video caches. Voice calls, messages, sounds and Rich Presence keep running.", self.prefs.hibernation) {
-            self.prefs.hibernation = v;
+        const MODES: [GameMode; 3] = [GameMode::Off, GameMode::Blank, GameMode::Text];
+        let current = MODES.iter().position(|m| *m == self.prefs.game_mode).unwrap_or(0);
+        let desc = "What RustCord shows while a game is open, so that it leaves more of your PC to the game. Blank is an empty window until you click it. One chat shows names and messages only, without pictures or effects; pick the chat at its top. Calls, sounds and notifications keep working.";
+        if let Some(i) = choice_row(ui, t, "game_mode", "While a game is open", desc, &["Change nothing", "Blank window", "One chat, text only"], current) {
+            self.prefs.game_mode = MODES[i];
             self.save_prefs();
         }
-        if let Some(v) = toggle_row(ui, t, "Hibernate During Fullscreen Games", "Also pause the interface and release decoded picture, GIF and video caches while a fullscreen game is in front. Voice calls, messages, sounds and Rich Presence keep running.", self.prefs.hibernate_on_game) {
-            self.prefs.hibernate_on_game = v;
+        if let Some(v) = toggle_row(ui, t, "Save memory in the tray", "15 seconds after RustCord is minimized or hidden in the tray, let go of the pictures and videos it holds. They load again when you open it.", self.prefs.tray_saves_memory) {
+            self.prefs.tray_saves_memory = v;
             self.save_prefs();
         }
 

@@ -143,9 +143,9 @@ impl Config {
     }
 }
 
-/// The plugin's settings as a poller config. None when no username is set,
-/// or when a self-hosted ListenBrainz instance is missing either URL (or
-/// either URL is not http/https).
+/// The plugin's settings as a poller config. None when no username is set, when Last.fm has no
+/// API key, or when a self-hosted ListenBrainz instance is missing either URL (or either URL is
+/// not http/https).
 pub fn config(settings: &PluginSettings) -> Option<Config> {
     let username = settings.text("username").trim().to_string();
     if username.is_empty() {
@@ -161,6 +161,9 @@ pub fn config(settings: &PluginSettings) -> Option<Config> {
         _ => (None, None),
     };
     let api_key = settings.text("apiKey").trim().to_string();
+    if backend == Backend::LastFm && api_key.is_empty() {
+        return None;
+    }
     Some(Config {
         backend,
         username,
@@ -234,7 +237,7 @@ impl Plugin for MusicRichPresence {
             ),
             SettingDef::text("instanceBaseURL", "Instance base URL", "The base url of your ListenBrainz instance.", "https://example.org", false),
             SettingDef::text("instanceAPIBaseUrl", "Instance API base URL", "The base url of your ListenBrainz API.", "https://api.example.org", false),
-            SettingDef::text("apiKey", "API Key", "Last.fm API key. A Last.fm Pro account is required.", "", false),
+            SettingDef::text("apiKey", "API Key", "Needed for Last.fm: your own key from last.fm/api. Last.fm may ask for a Pro account.", "", false),
             SettingDef::text("username", "Username", "Username", "", false),
             SettingDef::bool("shareUsername", "Show link to scrobbler profile", "Show link to scrobbler profile", false),
             SettingDef::bool("clickableLinks", "Clickable links", "Make track, artist and album names clickable links", true),
@@ -326,10 +329,12 @@ mod tests {
 
     #[test]
     fn config_needs_a_username_and_both_valid_instance_urls() {
-        let settings = with(&[("username", " someone ")]);
+        assert!(config(&with(&[("username", "someone")])).is_none(), "Last.fm needs a key");
+        let settings = with(&[("username", " someone "), ("apiKey", " key ")]);
         let cfg = config(&settings).expect("configured");
         assert_eq!(cfg.username, "someone");
         assert_eq!(cfg.backend, Backend::LastFm);
+        assert_eq!(cfg.api_key.as_deref(), Some("key"));
         assert_eq!(cfg.listenbrainz_base(), "https://listenbrainz.org");
         assert_eq!(cfg.listenbrainz_api(), "https://api.listenbrainz.org");
 

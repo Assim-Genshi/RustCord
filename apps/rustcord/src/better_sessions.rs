@@ -13,19 +13,20 @@ use std::time::Instant;
 const CHECK_TAG: &str = "better-sessions:check";
 const DEVICES_OPEN: &str = "settings_devices_open";
 
-fn file(dir: Option<&Path>) -> Option<PathBuf> {
-    dir.map(|d| d.join(plugin::FILE))
+/// An account's own file: the devices of one say nothing about another's.
+fn file(dir: Option<&Path>, account: Option<Id>) -> Option<PathBuf> {
+    Some(dir?.join(format!("better-sessions-{}.json", account?)))
 }
 
-fn load(dir: Option<&Path>) -> SavedSessions {
-    file(dir)
+fn load(dir: Option<&Path>, account: Option<Id>) -> SavedSessions {
+    file(dir, account)
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
 }
 
-fn save(dir: Option<&Path>, saved: &SavedSessions) {
-    let Some(file) = file(dir) else { return };
+fn save(dir: Option<&Path>, account: Option<Id>, saved: &SavedSessions) {
+    let Some(file) = file(dir, account) else { return };
     let Ok(text) = serde_json::to_string_pretty(saved) else {
         return;
     };
@@ -56,7 +57,8 @@ pub(crate) fn format_timestamp(dev: &Value) -> Option<String> {
 #[derive(Default)]
 pub struct BetterSessions {
     saved: SavedSessions,
-    loaded: bool,
+    /// Whose they are.
+    loaded: Option<Id>,
     active_account: Option<Id>,
     next_check: Option<Instant>,
     /// The session whose custom name is being edited, and what's typed.
@@ -78,15 +80,15 @@ impl RustCord {
     }
 
     pub(crate) fn better_sessions_ensure_loaded(&mut self) {
-        if self.better_sessions.loaded {
+        if self.better_sessions.loaded == self.account {
             return;
         }
-        self.better_sessions.saved = load(self.config_dir.as_deref());
-        self.better_sessions.loaded = true;
+        self.better_sessions.saved = load(self.config_dir.as_deref(), self.account);
+        self.better_sessions.loaded = self.account;
     }
 
     fn better_sessions_save(&mut self) {
-        save(self.config_dir.as_deref(), &self.better_sessions.saved);
+        save(self.config_dir.as_deref(), self.better_sessions.loaded, &self.better_sessions.saved);
     }
 
     /// Store a custom name for a session and dismiss its NEW badge.
@@ -124,6 +126,10 @@ impl RustCord {
     /// A background check came back: remember new sessions, say so with a
     /// desktop notification, and save.
     fn better_sessions_received(&mut self, v: &Value) {
+        // (The device list, if it was opened before, shows the same.)
+        if let Some(shown) = self.api_results.get_mut("us:sessions") {
+            *shown = Ok(v.clone());
+        }
         let sessions: Vec<Session> = v["user_sessions"]
             .as_array()
             .into_iter()
@@ -255,8 +261,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let mut saved = SavedSessions::default();
         saved.rename("abc", "My desktop");
-        save(Some(&dir), &saved);
-        assert_eq!(load(Some(&dir)), saved);
+        save(Some(&dir), Some(Id(1)), &saved);
+        assert_eq!(load(Some(&dir), Some(Id(1))), saved);
+        assert_eq!(load(Some(&dir), Some(Id(2))), SavedSessions::default());
+        assert_eq!(load(Some(&dir), None), SavedSessions::default());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

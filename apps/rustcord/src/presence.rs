@@ -180,7 +180,7 @@ impl SelfPresence {
     /// activity besides the custom status when `hide_with_activity`.
     pub fn music_hidden(&self, hide_with_spotify: bool, hide_with_activity: bool) -> bool {
         let other_listening = self.spotify.is_some() || self.soundcloud.is_some();
-        let other_activity = other_listening || !self.games.is_empty() || self.detected.is_some();
+        let other_activity = other_listening || !self.games.is_empty() || self.detected.is_some() || self.custom_rpc.is_some();
         (hide_with_spotify && other_listening) || (hide_with_activity && other_activity)
     }
 

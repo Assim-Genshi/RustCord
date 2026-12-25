@@ -128,10 +128,15 @@ impl Overlay {
         }
     }
 
-    /// Whether a game is in the window in front right now (the watch is kept
-    /// for Tray Hibernation's game trigger even when the overlay is off).
-    pub fn foreground_game(&self) -> bool {
-        self.watch.as_ref().and_then(sys::Watch::game).is_some()
+    /// The game in front right now (for Game Mode, which keeps the watch running when the
+    /// overlay is off).
+    pub fn foreground_game(&self) -> Option<isize> {
+        self.watch.as_ref().and_then(sys::Watch::game)
+    }
+
+    /// Whether a game [`foreground_game`](Self::foreground_game) gave is still open.
+    pub fn game_running(&self, game: isize) -> bool {
+        self.watch.as_ref().is_some_and(|w| w.running(game))
     }
 
     fn notice(&mut self, kind: NoticeKind, title: String, body: String, avatar: Option<ImageKey>) {
@@ -265,8 +270,8 @@ impl RustCord {
     /// send it what it shows when that changed.
     pub fn overlay_tick(&mut self, ctx: &egui::Context) {
         let on = self.voice_ui.prefs.game_overlay;
-        // The watch also serves Game Mode / Tray Hibernation's game trigger.
-        let watch_wanted = on || (self.prefs.hibernation && self.prefs.hibernate_on_game);
+        // (Game Mode needs to know of games too.)
+        let watch_wanted = on || self.prefs.game_mode != crate::hibernate::GameMode::Off;
         if watch_wanted != self.overlay.watch.is_some() && !(watch_wanted && self.overlay.watch_failed) {
             // (Dropping the watch and the thread closes everything.)
             let o = &mut self.overlay;
@@ -289,8 +294,8 @@ impl RustCord {
         }
         let game = self.overlay.watch.as_ref().and_then(sys::Watch::game);
         if !on {
-            // The overlay is off: keep only the watch (and its rules) for the
-            // hibernation game trigger; close and forget the overlay itself.
+            // The overlay is off: keep only the watch (and its rules) for
+            // Game Mode; close and forget the overlay itself.
             if self.overlay.window.is_some() {
                 self.overlay_thread(ctx, false);
             }

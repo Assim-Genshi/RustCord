@@ -159,18 +159,22 @@ impl RustCord {
         best.map(|(_, u)| u)
     }
 
-    /// Handle `/fakemessage` or `/fakecall` about to be sent from the box.
-    /// True when it was such a command (nothing is sent to Discord).
-    pub fn fake_command(&mut self, channel: Id, typed: &str) -> bool {
-        if !typed.trim_start().starts_with("/fake") {
-            return false;
+    /// Whether `text` belongs to FakeMessage: with the plugin on, nothing that starts like one
+    /// of its commands goes to Discord, not even as "typing" or a member search.
+    pub(super) fn fake_typing(&self, text: &str) -> bool {
+        fake::looks_like_command(text) && self.rencord.enabled(fake::ID).is_some()
+    }
+
+    /// Handle `/fakemessage` or `/fakecall` about to be sent from the box. `None` when it's
+    /// something else; else whether it worked (what was typed then goes from the box).
+    pub(super) fn fake_command(&mut self, channel: Id, typed: &str) -> Option<bool> {
+        if !self.fake_typing(typed) {
+            return None;
         }
         let Some(cmd) = fake::parse_command(typed) else {
-            return false;
+            self.toast(tr("Not sent. FakeMessage's commands are /fakemessage and /fakecall."), true);
+            return Some(false);
         };
-        if self.rencord.enabled(fake::ID).is_none() {
-            return false;
-        }
         match cmd {
             fake::FakeCommand::Message {
                 user,
@@ -179,11 +183,11 @@ impl RustCord {
             } => {
                 let Some(user) = self.resolve_fake_user(&user) else {
                     self.toast(tr("Could not find that user."), true);
-                    return true;
+                    return Some(false);
                 };
                 if content.trim().is_empty() {
                     self.toast(tr("Write some content."), true);
-                    return true;
+                    return Some(false);
                 }
                 match self.inject_fake_message(channel, &user, &content, minutes_ago) {
                     Ok(()) => self.toast(
@@ -193,9 +197,12 @@ impl RustCord {
                         ),
                         false,
                     ),
-                    Err(e) => self.toast(e, true),
+                    Err(e) => {
+                        self.toast(e, true);
+                        return Some(false);
+                    }
                 }
-                true
+                Some(true)
             }
             fake::FakeCommand::Call {
                 user,
@@ -205,7 +212,7 @@ impl RustCord {
             } => {
                 let Some(user) = self.resolve_fake_user(&user) else {
                     self.toast(tr("Could not find that user."), true);
-                    return true;
+                    return Some(false);
                 };
                 let seconds = fake::parse_duration(&duration);
                 match self.inject_fake_call(channel, &user, seconds, minutes_ago, missed) {
@@ -223,9 +230,12 @@ impl RustCord {
                         };
                         self.toast(text, false);
                     }
-                    Err(e) => self.toast(e, true),
+                    Err(e) => {
+                        self.toast(e, true);
+                        return Some(false);
+                    }
                 }
-                true
+                Some(true)
             }
         }
     }

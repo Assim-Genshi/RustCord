@@ -22,10 +22,11 @@ const LASTFM_PLACEHOLDER_IMAGE_HASH: &str = "2a96cbd8b46e442fc41c2b86b821562f";
 const POLL_EVERY: Duration = Duration::from_secs(16);
 const ERROR_BACKOFF_START: Duration = Duration::from_secs(30);
 const ERROR_BACKOFF_MAX: Duration = Duration::from_secs(5 * 60);
+/// (A server may ask for more than an error's wait.)
+const RATE_LIMIT_MAX: Duration = Duration::from_secs(24 * 60 * 60);
 const RATE_LIMIT_FALLBACK: Duration = Duration::from_secs(60);
 const CACHE_TTL: Duration = Duration::from_secs(15 * 60);
 const ASSET_RETRY: Duration = Duration::from_secs(60);
-const CHROME_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
 const MUSICBRAINZ_UA: &str = concat!("RustCord/", env!("CARGO_PKG_VERSION"), " (https://github.com/VRonGitHub/RustCord)");
 
 /// A settings change or logout from the client. `config` None clears the
@@ -95,6 +96,7 @@ impl<V: Clone> Ttl<V> {
     }
 
     fn set(&mut self, key: String, value: V) {
+        self.entries.retain(|_, (at, _)| at.elapsed() < CACHE_TTL);
         self.entries.insert(key, (Instant::now(), value));
     }
 
@@ -210,7 +212,7 @@ pub async fn run(mut rx: UnboundedReceiver<Msg>, presence: Presence) {
             }
             PollOutcome::RateLimited(retry_after) => {
                 publish(&presence, cfg, None);
-                retry_after.unwrap_or(RATE_LIMIT_FALLBACK).clamp(POLL_EVERY, ERROR_BACKOFF_MAX)
+                retry_after.unwrap_or(RATE_LIMIT_FALLBACK).clamp(POLL_EVERY, RATE_LIMIT_MAX)
             }
             PollOutcome::Failed(why) => {
                 errors = errors.saturating_add(1);
@@ -252,54 +254,38 @@ async fn poll_once(state: &mut State, cfg: &Config, http: &Http) -> PollOutcome 
 
 // ---- Last.fm -------------------------------------------------------------------
 
+/// What plays now, from Last.fm's API with the user's own key. A key Last.fm refused isn't
+/// tried again until it changes.
 async fn fetch_lastfm(state: &mut State, cfg: &Config, http: &Http) -> Result<Option<TrackData>, FetchError> {
-    let client = http.plain_client();
-    let mut rate_limited = None;
-
-    if let Some(key) = cfg.api_key.as_deref() {
-        if state.lastfm_unusable_key.as_deref() != Some(key) {
-            let url = lastfm_api_url(key, &cfg.username);
-            let resp = client
-                .get(&url)
-                .send()
-                .await
-                .map_err(|e| FetchError::Failed(e.without_url().to_string()))?;
-            let status = resp.status().as_u16();
-            if status == 429 {
-                state.lastfm_unusable_key = Some(key.to_string());
-                rate_limited = Some(retry_after(&resp));
-            } else if status == 403 {
-                let code = resp.json::<Value>().await.ok().and_then(|v| v["error"].as_i64());
-                if code == Some(17) {
-                    return Ok(None);
-                }
-                state.lastfm_unusable_key = Some(key.to_string());
-            } else if !(200..=299).contains(&status) {
-                return Err(FetchError::Failed(format!("Last.fm answered {status}")));
-            } else {
-                let json = resp
-                    .json::<Value>()
-                    .await
-                    .map_err(|e| FetchError::Failed(e.without_url().to_string()))?;
-                if json["error"].as_i64() == Some(17) {
-                    return Ok(None);
-                }
-                return parse_lastfm_recent(&json).map_err(FetchError::Failed);
-            }
+    let Some(key) = cfg.api_key.as_deref().filter(|&key| state.lastfm_unusable_key.as_deref() != Some(key)) else {
+        return Ok(None);
+    };
+    let resp = http
+        .plain_client()
+        .get(lastfm_api_url(key, &cfg.username))
+        .send()
+        .await
+        .map_err(|e| FetchError::Failed(e.without_url().to_string()))?;
+    let status = resp.status().as_u16();
+    if status == 429 {
+        return Err(FetchError::RateLimited(retry_after(&resp)));
+    }
+    if status == 403 {
+        // Error 17: the user hides what they play. Anything else: the key is no good.
+        if resp.json::<Value>().await.ok().and_then(|v| v["error"].as_i64()) != Some(17) {
+            log::warn!("music presence: Last.fm refused the API key");
+            state.lastfm_unusable_key = Some(key.to_string());
         }
+        return Ok(None);
     }
-
-    if !valid_lastfm_username(&cfg.username) {
-        return match rate_limited {
-            Some(wait) => Err(FetchError::RateLimited(wait)),
-            None => Ok(None),
-        };
+    if !(200..=299).contains(&status) {
+        return Err(FetchError::Failed(format!("Last.fm answered {status}")));
     }
-    match fetch_lastfm_scrape(client, &cfg.username).await {
-        Ok(track) => Ok(track),
-        Err(_) if rate_limited.is_some() => Err(FetchError::RateLimited(rate_limited.flatten())),
-        Err(e) => Err(e),
+    let json = resp.json::<Value>().await.map_err(|e| FetchError::Failed(e.without_url().to_string()))?;
+    if json["error"].as_i64() == Some(17) {
+        return Ok(None);
     }
+    parse_lastfm_recent(&json).map_err(FetchError::Failed)
 }
 
 fn lastfm_api_url(api_key: &str, username: &str) -> String {
@@ -311,11 +297,6 @@ fn lastfm_api_url(api_key: &str, username: &str) -> String {
         .append_pair("limit", "1")
         .append_pair("format", "json");
     url.to_string()
-}
-
-fn valid_lastfm_username(username: &str) -> bool {
-    let len = username.chars().count();
-    (2..=15).contains(&len) && username.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 fn parse_lastfm_recent(json: &Value) -> Result<Option<TrackData>, String> {
@@ -358,221 +339,6 @@ fn parse_lastfm_recent(json: &Value) -> Result<Option<TrackData>, String> {
         image_url,
         service_name: None,
     }))
-}
-
-async fn fetch_lastfm_scrape(client: &reqwest::Client, username: &str) -> Result<Option<TrackData>, FetchError> {
-    let url = format!("https://www.last.fm/user/{}/partial/recenttracks", encode_uri_component(username));
-    let req = client
-        .get(&url)
-        .header("accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7")
-        .header("accept-language", "en-US,en;q=0.9")
-        .header("cache-control", "no-cache")
-        .header("pragma", "no-cache")
-        .header("upgrade-insecure-requests", "1")
-        .header(reqwest::header::USER_AGENT, CHROME_UA)
-        .header("sec-ch-ua", "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\"")
-        .header("sec-ch-ua-mobile", "?0")
-        .header("sec-ch-ua-platform", "\"Windows\"")
-        .header("sec-fetch-dest", "document")
-        .header("sec-fetch-mode", "navigate")
-        .header("sec-fetch-site", "none")
-        .header("sec-fetch-user", "?1")
-        .header("cookie", "lfmjs=1; X-UA-Device-Type=desktop; X-UA-Country-Code=US; lpfrmo=0; lfmanon=0; not_first_visit=1");
-    let resp = req.send().await.map_err(|e| FetchError::Failed(e.without_url().to_string()))?;
-    let status = resp.status().as_u16();
-    if status == 429 || status == 600 {
-        return Err(FetchError::RateLimited(retry_after(&resp)));
-    }
-    if !(200..=299).contains(&status) {
-        return Err(FetchError::Failed(format!("Last.fm page answered {status}")));
-    }
-    let html = resp.text().await.map_err(|e| FetchError::Failed(e.without_url().to_string()))?;
-    Ok(parse_lastfm_scrape(&html))
-}
-
-fn parse_lastfm_scrape(html: &str) -> Option<TrackData> {
-    let pos = html.find("chartlist-row--now-scrobbling")?;
-    let start = html[..pos].rfind("<tr").unwrap_or(pos);
-    let close = html[pos..].find("</tr>")?;
-    let current = &html[start..pos + close + "</tr>".len()];
-    let cover = element_with_class(current, "cover-art")?;
-    let cover_tag = first_open_tag(cover, "a").unwrap_or(cover);
-    let cover_href = attr(cover_tag, "href").unwrap_or_default();
-    let image_tag = first_open_tag(cover, "img")?;
-    let image_src = attr(image_tag, "src")?;
-    if image_src.is_empty() {
-        return None;
-    }
-    let album = attr(image_tag, "alt").unwrap_or_default();
-    let image_url = resize_lastfm_image(&image_src);
-
-    let name = link_in_element(element_with_class(current, "chartlist-name")?, "a")?;
-    let artist = link_in_element(element_with_class(current, "chartlist-artist")?, "a")?;
-    Some(TrackData {
-        name: name.0,
-        album,
-        artist: artist.0,
-        track_url: lastfm_absolute(&name.1),
-        artist_url: lastfm_absolute(&artist.1),
-        album_url: lastfm_absolute(&cover_href),
-        image_url: Some(image_url),
-        service_name: None,
-    })
-}
-
-fn link_in_element(element: &str, tag: &str) -> Option<(String, String)> {
-    let open = first_open_tag(element, tag)?;
-    let href = attr(open, "href")?;
-    let title = attr(open, "title").filter(|s| !s.is_empty()).or_else(|| {
-        let start = element.find(open)? + open.len();
-        let rest = &element[start..];
-        let end = rest.find(&format!("</{tag}>"))?;
-        let text = strip_tags(&rest[..end]);
-        (!text.is_empty()).then_some(text)
-    })?;
-    Some((title, href))
-}
-
-fn first_open_tag<'a>(source: &'a str, tag: &str) -> Option<&'a str> {
-    let mut at = 0;
-    while let Some(offset) = source[at..].find('<') {
-        let start = at + offset;
-        let rest = &source[start + 1..];
-        let name: String = rest.chars().take_while(|c| !c.is_whitespace() && *c != '>' && *c != '/').collect();
-        if name.eq_ignore_ascii_case(tag) {
-            let end = rest.find('>')?;
-            return Some(&source[start..=start + 1 + end]);
-        }
-        at = start + 1;
-    }
-    None
-}
-
-fn element_with_class<'a>(source: &'a str, class: &str) -> Option<&'a str> {
-    let mut at = 0;
-    while let Some(offset) = source[at..].find('<') {
-        let start = at + offset;
-        let end = source[start..].find('>')? + start;
-        let open = &source[start + 1..end];
-        if !open.starts_with('/') && !open.starts_with('!') {
-            let name: String = open.chars().take_while(|c| !c.is_whitespace() && *c != '/').collect();
-            let matches = attr(open, "class").is_some_and(|classes| classes.split_whitespace().any(|part| part == class));
-            if matches {
-                if open.trim_end().ends_with('/') {
-                    return Some(&source[start..=end]);
-                }
-                let close = format!("</{}>", name.to_ascii_lowercase());
-                let rest = &source[end + 1..];
-                if let Some(close_at) = rest.to_ascii_lowercase().find(&close) {
-                    let close_end = end + 1 + close_at + close.len();
-                    return Some(&source[start..close_end]);
-                }
-                return Some(&source[start..=end]);
-            }
-        }
-        at = end + 1;
-    }
-    None
-}
-
-fn attr(tag: &str, name: &str) -> Option<String> {
-    let mut from = 0;
-    while let Some(offset) = tag[from..].find(name) {
-        let at = from + offset;
-        let before = tag[..at].chars().next_back();
-        let after = tag[at + name.len()..].chars().next();
-        let boundary = before.is_some_and(char::is_whitespace) && after.is_some_and(|c| c == '=' || c.is_whitespace());
-        if boundary {
-            let rest = tag[at + name.len()..].trim_start();
-            if let Some(rest) = rest.strip_prefix('=') {
-                let rest = rest.trim_start();
-                let value = match rest.chars().next()? {
-                    quote @ ('"' | '\'') => {
-                        let rest = &rest[1..];
-                        let end = rest.find(quote)?;
-                        &rest[..end]
-                    }
-                    _ => {
-                        let end = rest.find(|c: char| c.is_whitespace() || c == '>').unwrap_or(rest.len());
-                        &rest[..end]
-                    }
-                };
-                return Some(decode_entities(value));
-            }
-        }
-        from = at + name.len();
-    }
-    None
-}
-
-fn strip_tags(text: &str) -> String {
-    let mut out = String::new();
-    let mut inside = false;
-    for c in text.chars() {
-        match c {
-            '<' => inside = true,
-            '>' => inside = false,
-            _ if !inside => out.push(c),
-            _ => {}
-        }
-    }
-    decode_entities(out.trim())
-}
-
-fn decode_entities(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(at) = rest.find('&') {
-        out.push_str(&rest[..at]);
-        let tail = &rest[at..];
-        let Some(end) = tail.find(';').filter(|end| *end <= 12) else {
-            out.push('&');
-            rest = &tail[1..];
-            continue;
-        };
-        let entity = &tail[1..end];
-        let decoded = match entity {
-            "amp" => Some('&'),
-            "quot" => Some('"'),
-            "apos" | "#39" => Some('\''),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            _ => entity
-                .strip_prefix("#x")
-                .or_else(|| entity.strip_prefix("#X"))
-                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-                .or_else(|| entity.strip_prefix('#').and_then(|num| num.parse::<u32>().ok()))
-                .and_then(char::from_u32),
-        };
-        match decoded {
-            Some(c) => {
-                out.push(c);
-                rest = &tail[end + 1..];
-            }
-            None => {
-                out.push('&');
-                rest = &tail[1..];
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-fn resize_lastfm_image(src: &str) -> String {
-    let Ok(mut url) = url::Url::parse(src) else { return src.to_string() };
-    let Some(file) = url.path().rsplit('/').next().filter(|f| !f.is_empty()) else { return src.to_string() };
-    let file = file.to_string();
-    url.set_path(&format!("/i/u/174s/{file}"));
-    url.to_string()
-}
-
-fn lastfm_absolute(href: &str) -> Option<String> {
-    let href = href.trim();
-    if href.is_empty() {
-        return None;
-    }
-    url::Url::parse("https://www.last.fm").ok()?.join(href).ok().map(|u| u.to_string())
 }
 
 // ---- ListenBrainz --------------------------------------------------------------
@@ -843,13 +609,24 @@ fn cut(text: &str) -> String {
     text.chars().take(128).collect()
 }
 
+/// `template` with the track's names in it, each written once: a name that itself has
+/// "{title}" in it stays as it is.
+fn fill(template: &str, track: &TrackData) -> String {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(i) = rest.find('{') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let names = [("{artist}", &track.artist), ("{album}", &track.album), ("{title}", &track.name)];
+        let (len, text) = names.iter().find(|(key, _)| rest.starts_with(key)).map_or((1, "{"), |(key, name)| (key.len(), name.as_str()));
+        out.push_str(text);
+        rest = &rest[len..];
+    }
+    out + rest
+}
+
 fn status_name(track: &TrackData, cfg: &Config) -> String {
-    let custom = || {
-        cfg.status_name
-            .replace("{artist}", &track.artist)
-            .replace("{album}", &track.album)
-            .replace("{title}", &track.name)
-    };
+    let custom = || fill(&cfg.status_name, track);
     match cfg.name_format {
         NameFormat::ArtistFirst => format!("{} - {}", track.artist, track.name),
         NameFormat::SongFirst => format!("{} - {}", track.name, track.artist),
@@ -1004,6 +781,7 @@ mod tests {
     fn test_config(overrides: &[(&str, rencord::SettingValue)]) -> Config {
         let mut settings = PluginSettings::new(rencord::plugins::music_rich_presence::MusicRichPresence.settings(), Default::default());
         settings.set("username", rencord::SettingValue::Text("listener".into()));
+        settings.set("apiKey", rencord::SettingValue::Text("key".into()));
         for (key, value) in overrides {
             settings.set(key, value.clone());
         }
@@ -1051,30 +829,6 @@ mod tests {
         recent["recenttracks"]["track"][0]["@attr"]["nowplaying"] = json!("false");
         assert!(parse_lastfm_recent(&recent).unwrap().is_none(), "recent but not playing now");
         assert!(parse_lastfm_recent(&json!({ "error": 6, "message": "User not found" })).is_err());
-    }
-
-    #[test]
-    fn lastfm_scrape_reads_the_now_playing_row() {
-        let html = r#"
-        <table class="chartlist"><tbody>
-          <tr class="chartlist-row chartlist-row--now-scrobbling">
-            <td class="chartlist-image"><a class="cover-art" href="/music/Artist/Album"><img src="https://lastfm.freetls.fastly.net/i/u/300x300/abc.jpg" alt="Album" /></a></td>
-            <td class="chartlist-name"><a title="Song &amp; Dance" href="/music/Artist/_/Song+%26+Dance">Song &amp; Dance</a></td>
-            <td class="chartlist-artist"><a title="Artist" href="/music/Artist">Artist</a></td>
-          </tr>
-        </tbody></table>
-        "#;
-        let data = parse_lastfm_scrape(html).expect("now playing row");
-        assert_eq!(data.name, "Song & Dance");
-        assert_eq!(data.artist, "Artist");
-        assert_eq!(data.album, "Album");
-        assert_eq!(data.image_url.as_deref(), Some("https://lastfm.freetls.fastly.net/i/u/174s/abc.jpg"));
-        assert_eq!(data.track_url.as_deref(), Some("https://www.last.fm/music/Artist/_/Song+%26+Dance"));
-        assert_eq!(data.album_url.as_deref(), Some("https://www.last.fm/music/Artist/Album"));
-        assert!(parse_lastfm_scrape("<table class=\"chartlist\"></table>").is_none());
-        assert!(valid_lastfm_username("some_one-2"));
-        assert!(!valid_lastfm_username("a"));
-        assert!(!valid_lastfm_username("bad/name"));
     }
 
     #[test]
@@ -1216,6 +970,12 @@ mod tests {
         assets.insert("placeholder".into(), "333".into());
         let activity = gateway_activity(&placeholder, &placeholder_cfg, &assets);
         assert_eq!(activity["assets"]["large_image"], "333");
+    }
+
+    #[test]
+    fn names_go_into_the_status_once() {
+        let odd = TrackData { artist: "{album}{album}".into(), album: "{title}".into(), ..track() };
+        assert_eq!(fill("{artist} on {album}, {title} {x}{", &odd), "{album}{album} on {title}, Song {x}{");
     }
 
     #[test]

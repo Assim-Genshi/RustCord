@@ -2733,7 +2733,7 @@
   "Play GIFs when RustCord is focused": "Animer les GIF lorsque RustCord est au premier plan",
   "Play Now": "Jouer",
   "Play animated emojis": "Afficher les émojis animés",
-  "Play another application's live audio through your mic, by the name it plays under here (for example Spotify). Linux only; leave empty to turn it off.": "Envoie l'audio en direct d'une autre application par ton micro, sous le nom avec lequel elle apparaît ici (par exemple Spotify). Linux uniquement ; laisse vide pour désactiver.",
+  "Play another application's live audio through your mic, by the name it plays under here (for example Spotify). Not available on macOS. Leave empty to turn it off.": "Envoie l'audio en direct d'une autre application par ton micro, sous le nom avec lequel elle apparaît ici (par exemple Spotify). Indisponible sur macOS. Laisse vide pour désactiver.",
   "Play on Spotify": "Écouter sur Spotify",
   "Play on {name}": "Écouter sur {name}",
   "Play something in Spotify.": "Lance quelque chose dans Spotify.",

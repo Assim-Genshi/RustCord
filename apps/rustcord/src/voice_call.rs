@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 
 /// Ping samples kept for the stats graph: five minutes at the voice heartbeat's 5 s.
 const PING_HISTORY: usize = 60;
+/// How long a plugin's settings rest before your presence shows them: at most five updates in
+/// 20 seconds, as for games.
+const SETTLE: Duration = Duration::from_secs(4);
 /// What the stats graph spans.
 const GRAPH_WINDOW: Duration = Duration::from_secs(300);
 /// Discord's "connected" green (also the speaking ring).
@@ -1200,8 +1203,23 @@ impl RustCord {
             None
         };
         if self.music_presence_sent.as_ref() == Some(&wanted) {
+            self.music_presence_due = None;
             return;
         }
+        // (Settings being typed are used once they rest, not at every letter.)
+        if let Some(config) = &wanted {
+            let now = Instant::now();
+            let due = match &self.music_presence_due {
+                Some((typed, due)) if typed == config => *due,
+                _ => now + SETTLE,
+            };
+            if due > now {
+                self.music_presence_due = Some((config.clone(), due));
+                self.ctx.request_repaint_after(due - now);
+                return;
+            }
+        }
+        self.music_presence_due = None;
         self.music_presence_sent = Some(wanted.clone());
         self.backend.send(Command::MusicRichPresence { config: wanted });
     }
@@ -1297,7 +1315,8 @@ impl RustCord {
     }
 
     /// Build CustomRPC's activity from its settings again (the plugin or its
-    /// settings changed, or a new session opened) and publish it if sharing.
+    /// settings changed, or a new session opened) and publish it if sharing,
+    /// once the settings have rested for [`SETTLE`]. Switched off, it goes at once.
     pub fn custom_rpc_refresh(&mut self) {
         self.custom_rpc_built = if self.demo {
             None
@@ -1306,12 +1325,18 @@ impl RustCord {
                 .enabled(rencord::plugins::custom_rpc::ID)
                 .and_then(|e| rencord::plugins::custom_rpc::activity(&e.settings, crate::app::now_ms()))
         };
-        self.custom_rpc_publish();
+        if self.custom_rpc_built.is_some() {
+            self.custom_rpc_due = Some(Instant::now() + SETTLE);
+            self.ctx.request_repaint_after(SETTLE);
+        } else {
+            self.custom_rpc_publish();
+        }
     }
 
     /// Put CustomRPC's activity in (or take it out of) your presence when what
     /// should show changed. Games, Spotify and SoundCloud are left alone.
     pub fn custom_rpc_publish(&mut self) {
+        self.custom_rpc_due = None;
         let wanted = if self.sharing_activity() { self.custom_rpc_built.clone() } else { None };
         if self.custom_rpc_sent == wanted {
             return;
@@ -1322,6 +1347,9 @@ impl RustCord {
 
     /// A game's change held back by `sync_rpc_presence`'s limit goes out once it's due.
     pub fn rpc_tick(&mut self) {
+        if self.custom_rpc_due.is_some_and(|due| due <= Instant::now()) {
+            self.custom_rpc_publish();
+        }
         if self.rpc_due.is_some_and(|due| due <= Instant::now()) {
             self.sync_rpc_presence();
         }

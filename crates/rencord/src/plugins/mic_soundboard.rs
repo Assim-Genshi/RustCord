@@ -3,7 +3,7 @@
 //! server's, Discord refused it), a sound you click plays into your own
 //! outgoing voice instead, so the others in the call hear it as your voice.
 //! Where Discord's soundboard works, sounds still go through Discord.
-//! It can also play another application's live audio (on Linux) through
+//! It can also play another application's live audio (on Windows and Linux) through
 //! your mic, with its own volume, mixed with the microphone and sounds.
 //!
 //! RustCord does the work in the client (the picker, decoding the sound,
@@ -43,7 +43,7 @@ impl Plugin for MicSoundboard {
         vec![
             SettingDef::number("micVolume", "Mic volume", "How loud sounds sent through your mic are, in percent. The sound's own volume and your Soundboard Volume apply too.", 100.0, 0.0, 200.0),
             SettingDef::bool("alwaysMic", "Always send through the mic", "Send every sound through your mic, even where Discord's soundboard would play it.", false),
-            SettingDef::text("appSource", "Application audio", "Play another application's live audio through your mic, by the name it plays under here (for example Spotify). Linux only; leave empty to turn it off.", "Spotify", false),
+            SettingDef::text("appSource", "Application audio", "Play another application's live audio through your mic, by the name it plays under here (for example Spotify). Not available on macOS. Leave empty to turn it off.", "Spotify", false),
             SettingDef::number("appVolume", "Application volume", "How loud the application's audio sent through your mic is, in percent.", 100.0, 0.0, 200.0),
         ]
     }

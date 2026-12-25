@@ -11,8 +11,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 pub const ID: &str = "BetterSessions";
-/// The file in RustCord's config folder, a map keyed by session id_hash.
-pub const FILE: &str = "better-sessions.json";
 /// Vencord's default checkInterval, in minutes.
 pub const DEFAULT_CHECK_MINUTES: f64 = 20.0;
 pub const MIN_CHECK_MINUTES: f64 = 1.0;

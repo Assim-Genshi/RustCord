@@ -125,7 +125,7 @@
   "Or send a server invite link to a friend": "Or, send a server invite link to a friend",
   "Pinned": "Pinned",
   "Play animated emojis": "Play animated emoji",
-  "Play another application's live audio through your mic, by the name it plays under here (for example Spotify). Linux only; leave empty to turn it off.": "Play another application's live audio through your mic, by the name it plays under here (for example Spotify). Linux only; leave empty to turn it off.",
+  "Play another application's live audio through your mic, by the name it plays under here (for example Spotify). Not available on macOS. Leave empty to turn it off.": "Play another application's live audio through your mic, by the name it plays under here (for example Spotify). Not available on macOS. Leave empty to turn it off.",
   "Plays through your mic: the others in the call hear it as your voice.": "Plays through your mic: the others in the call hear it as your voice.",
   "Please confirm you're not a robot.": "Please confirm you’re not a robot.",
   "Please make your message of {len} characters shorter. We’ve set the limit at {limit} characters to be courteous to others.": "Please make your message of {len} characters shorter. We've set the limit at {limit} characters to be courteous to others.",

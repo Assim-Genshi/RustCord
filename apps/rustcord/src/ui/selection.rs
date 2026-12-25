@@ -20,8 +20,9 @@ fn collecting_id() -> Id {
     Id::new("message_text_selection_collecting")
 }
 
-fn state_id() -> Id {
-    Id::new("message_text_selection_state")
+/// (Each message list its own: a thread can be open beside its channel.)
+fn state_id(view: u64) -> Id {
+    Id::new(("message_text_selection_state", view))
 }
 
 #[derive(Clone)]
@@ -31,15 +32,59 @@ struct TextBlock {
     /// The logical line a piece of markdown text belongs to; `None` for
     /// blocks that hold their own newlines (code).
     line: Option<u64>,
-    pos: Pos2,
-    galley: Arc<Galley>,
+    what: What,
     slot: egui::layers::ShapeIdx,
     clip: Rect,
 }
 
+#[derive(Clone)]
+enum What {
+    Text {
+        pos: Pos2,
+        galley: Arc<Galley>,
+        /// It goes on after a space on the next row (left out where a row of code ends).
+        space: bool,
+        link: bool,
+    },
+    /// Selected whole: an emoji or a mention, copied as this text.
+    Whole(Rect, String),
+}
+
 impl TextBlock {
     fn rect(&self) -> Rect {
-        Rect::from_min_size(self.pos, self.galley.size())
+        match &self.what {
+            What::Text { pos, galley, .. } => Rect::from_min_size(*pos, galley.size()),
+            What::Whole(rect, _) => *rect,
+        }
+    }
+
+    /// Its length in characters, as selections count them.
+    fn count(&self) -> usize {
+        match &self.what {
+            What::Text { galley, .. } => galley.text().chars().count(),
+            What::Whole(..) => 1,
+        }
+    }
+
+    fn word(&self, index: usize) -> Range<usize> {
+        match &self.what {
+            What::Text { galley, .. } => word_bounds(galley.text(), index),
+            What::Whole(..) => 0..1,
+        }
+    }
+
+    fn line(&self, index: usize) -> Range<usize> {
+        match &self.what {
+            What::Text { galley, .. } => line_bounds(galley.text(), index),
+            What::Whole(..) => 0..1,
+        }
+    }
+
+    fn piece(&self, range: Range<usize>) -> String {
+        match &self.what {
+            What::Text { galley, .. } => slice_chars(galley.text(), range),
+            What::Whole(_, text) => text.clone(),
+        }
     }
 }
 
@@ -66,7 +111,8 @@ struct Selection {
 
 #[derive(Clone, Default)]
 struct State {
-    view: u64,
+    /// The pass it was last drawn in: a list that went away starts afresh.
+    pass: u64,
     selection: Option<Selection>,
     last_press: Option<(f64, Pos2, u8)>,
     /// The input time last applied, so a discarded extra pass of the same
@@ -105,23 +151,42 @@ pub(super) fn text_label(
         label = label.wrap();
     }
     let (pos, galley, response) = label.layout_in_ui(ui);
-    let slot = ui.painter().add(Shape::Noop);
+    take(ui, id, group, line, What::Text { pos, galley: galley.clone(), space: false, link: false });
     ui.painter()
-        .galley(pos, galley.clone(), ui.visuals().text_color());
-    let block = TextBlock {
-        id,
-        group,
-        line,
-        pos,
-        galley,
-        slot,
-        clip: ui.clip_rect(),
-    };
-    ui.ctx().data_mut(|d| {
-        d.get_temp_mut_or_default::<Vec<TextBlock>>(blocks_id())
-            .push(block);
-    });
+        .galley(pos, galley, ui.visuals().text_color());
     response
+}
+
+/// A link in a message, its text selectable like the text around it.
+pub(super) fn link(ui: &mut Ui, text: impl Into<WidgetText>, id: Id, group: u64, line: u64) -> egui::Response {
+    let (pos, galley, response) = Label::new(text).selectable(false).sense(egui::Sense::click()).layout_in_ui(ui);
+    take(ui, id, group, Some(line), What::Text { pos, galley: galley.clone(), space: false, link: true });
+    super::a11y(&response, egui::WidgetType::Link, galley.text());
+    let color = ui.visuals().hyperlink_color;
+    let stroke = if response.hovered() || response.has_focus() { egui::Stroke::new(1.0_f32, color) } else { egui::Stroke::NONE };
+    ui.painter().add(egui::epaint::TextShape::new(pos, galley, color).with_underline(stroke));
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Text about to be drawn at `pos` by the caller. `space`: see [`What::Text`].
+pub(super) fn drawn_text(ui: &Ui, pos: Pos2, galley: &Arc<Galley>, space: bool, id: Id, group: u64, line: u64) {
+    take(ui, id, group, Some(line), What::Text { pos, galley: galley.clone(), space, link: false });
+}
+
+/// An emoji or a mention, drawn at `rect`: selected whole, copied as `text`.
+pub(super) fn whole(ui: &Ui, rect: Rect, text: impl Into<String>, id: Id, group: u64, line: u64) {
+    take(ui, id, group, Some(line), What::Whole(rect, text.into()));
+}
+
+/// One more block of this frame's message list. (What the caller draws next covers the
+/// selection's colour.)
+fn take(ui: &Ui, id: Id, group: u64, line: Option<u64>, what: What) {
+    // (Only while a message list is drawn.)
+    if ui.ctx().data(|d| d.get_temp::<bool>(collecting_id())) != Some(true) {
+        return;
+    }
+    let block = TextBlock { id, group, line, what, slot: ui.painter().add(Shape::Noop), clip: ui.clip_rect() };
+    ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Vec<TextBlock>>(blocks_id()).push(block));
 }
 
 /// Applies the pointer and keyboard to this frame's text blocks, paints the
@@ -139,14 +204,13 @@ pub(super) fn finish(ui: &Ui, view: u64, list_rect: Rect) {
     }
     let mut state: State = ui
         .ctx()
-        .data(|d| d.get_temp(state_id()))
+        .data(|d| d.get_temp(state_id(view)))
         .unwrap_or_default();
-    if state.view != view {
-        state = State {
-            view,
-            ..Default::default()
-        };
+    let pass = ui.ctx().cumulative_pass_nr();
+    if state.pass + 1 < pass {
+        state = State::default();
     }
+    state.pass = pass;
     let time = ui.input(|i| i.time);
     let pointer = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
     let press = ui.input(|i| i.pointer.primary_pressed());
@@ -247,11 +311,11 @@ pub(super) fn finish(ui: &Ui, view: u64, list_rect: Rect) {
 
     let dragging = state.selection.as_ref().is_some_and(|s| s.dragging);
     let over_text = ui.rect_contains_pointer(list_rect)
-        && pointer.is_some_and(|pos| blocks.iter().any(|b| b.rect().contains(pos)));
+        && pointer.is_some_and(|pos| blocks.iter().any(|b| matches!(b.what, What::Text { link: false, .. }) && b.rect().contains(pos)));
     if dragging || over_text {
         ui.ctx().set_cursor_icon(CursorIcon::Text);
     }
-    ui.ctx().data_mut(|d| d.insert_temp(state_id(), state));
+    ui.ctx().data_mut(|d| d.insert_temp(state_id(view), state));
 }
 
 fn next_click_count(last: Option<(f64, Pos2, u8)>, time: f64, pos: Pos2) -> u8 {
@@ -273,32 +337,24 @@ fn next_click_count(last: Option<(f64, Pos2, u8)>, time: f64, pos: Pos2) -> u8 {
 /// and then the piece closest horizontally on that row.
 fn nearest_point(blocks: &[TextBlock], pos: Pos2) -> Option<(usize, usize)> {
     let mut best: Option<(f32, f32, usize, usize)> = None;
+    let mut consider = |rect: Rect, block: usize, index: &dyn Fn() -> usize| {
+        let dy = (rect.top() - pos.y).max(pos.y - rect.bottom()).max(0.0);
+        let dx = (rect.left() - pos.x).max(pos.x - rect.right()).max(0.0);
+        if best.is_none_or(|(by, bx, _, _)| dy < by - 0.001 || ((dy - by).abs() <= 0.001 && dx < bx)) {
+            best = Some((dy, dx, block, index()));
+        }
+    };
     for (bi, block) in blocks.iter().enumerate() {
-        for (ri, row) in block.galley.rows.iter().enumerate() {
-            let rect = row.rect.translate(block.pos.to_vec2());
-            let dy = if pos.y < rect.top() {
-                rect.top() - pos.y
-            } else if pos.y > rect.bottom() {
-                pos.y - rect.bottom()
-            } else {
-                0.0
-            };
-            let dx = if pos.x < rect.left() {
-                rect.left() - pos.x
-            } else if pos.x > rect.right() {
-                pos.x - rect.right()
-            } else {
-                0.0
-            };
-            let better = match best {
-                None => true,
-                Some((by, bx, _, _)) => dy < by - 0.001 || ((dy - by).abs() <= 0.001 && dx < bx),
-            };
-            if better {
-                let column = row.char_at(pos.x - block.pos.x);
-                let cursor = block.galley.from_rcursor(RCursor { row: ri, column });
-                best = Some((dy, dx, bi, cursor.ccursor.index));
+        match &block.what {
+            What::Text { pos: at, galley, .. } => {
+                for (ri, row) in galley.rows.iter().enumerate() {
+                    consider(row.rect.translate(at.to_vec2()), bi, &|| {
+                        let column = row.char_at(pos.x - at.x);
+                        galley.from_rcursor(RCursor { row: ri, column }).ccursor.index
+                    });
+                }
             }
+            What::Whole(rect, _) => consider(*rect, bi, &|| usize::from(pos.x > rect.center().x)),
         }
     }
     best.map(|(_, _, block, index)| (block, index))
@@ -367,11 +423,11 @@ fn resolve(selection: &Selection, blocks: &[TextBlock]) -> Option<(usize, usize,
     let origin_index = selection
         .origin
         .index
-        .min(blocks[origin_block].galley.text().chars().count());
+        .min(blocks[origin_block].count());
     let focus_index = selection
         .focus
         .index
-        .min(blocks[focus_block].galley.text().chars().count());
+        .min(blocks[focus_block].count());
     let origin_before =
         origin_block < focus_block || (origin_block == focus_block && origin_index <= focus_index);
     let (start_block, start_index, end_block, end_index) = if origin_before {
@@ -382,8 +438,8 @@ fn resolve(selection: &Selection, blocks: &[TextBlock]) -> Option<(usize, usize,
     match selection.mode {
         Granularity::Char => Some((start_block, start_index, end_block, end_index)),
         Granularity::Word => {
-            let start = word_bounds(blocks[start_block].galley.text(), start_index).start;
-            let end = word_bounds(blocks[end_block].galley.text(), end_index).end;
+            let start = blocks[start_block].word(start_index).start;
+            let end = blocks[end_block].word(end_index).end;
             Some((start_block, start, end_block, end))
         }
         Granularity::Line => {
@@ -397,7 +453,7 @@ fn resolve(selection: &Selection, blocks: &[TextBlock]) -> Option<(usize, usize,
                 }
                 None => (
                     start_block,
-                    line_bounds(blocks[start_block].galley.text(), start_index).start,
+                    blocks[start_block].line(start_index).start,
                 ),
             };
             let (end_block, end_index) = match blocks[end_block].line {
@@ -406,11 +462,11 @@ fn resolve(selection: &Selection, blocks: &[TextBlock]) -> Option<(usize, usize,
                     while last + 1 < blocks.len() && blocks[last + 1].line == Some(key) {
                         last += 1;
                     }
-                    (last, blocks[last].galley.text().chars().count())
+                    (last, blocks[last].count())
                 }
                 None => (
                     end_block,
-                    line_bounds(blocks[end_block].galley.text(), end_index).end,
+                    blocks[end_block].line(end_index).end,
                 ),
             };
             Some((start_block, start_index, end_block, end_index))
@@ -426,7 +482,7 @@ fn block_range(
     end_index: usize,
     block: &TextBlock,
 ) -> Option<Range<usize>> {
-    let count = block.galley.text().chars().count();
+    let count = block.count();
     if i < start_block || i > end_block {
         return None;
     }
@@ -444,18 +500,23 @@ fn block_range(
 }
 
 fn selection_shapes(block: &TextBlock, range: Range<usize>, color: Color32) -> Vec<Shape> {
-    let start = block.galley.from_ccursor(CCursor {
+    let (at, galley) = match &block.what {
+        What::Text { pos, galley, .. } => (*pos, galley),
+        // (Over the picture: lighter, so it still shows.)
+        What::Whole(rect, _) => return vec![Shape::rect_filled(rect.intersect(block.clip), 0.0, color.gamma_multiply(0.5))],
+    };
+    let start = galley.from_ccursor(CCursor {
         index: range.start,
         prefer_next_row: true,
     });
-    let end = block.galley.from_ccursor(CCursor {
+    let end = galley.from_ccursor(CCursor {
         index: range.end,
         prefer_next_row: false,
     });
     let range = CursorRange::two(start, end);
     let [from, to] = range.sorted_cursors().map(|c| c.rcursor);
     let mut shapes = Vec::new();
-    for (n, row) in block.galley.rows.iter().enumerate() {
+    for (n, row) in galley.rows.iter().enumerate() {
         if n < from.row || n > to.row {
             continue;
         }
@@ -481,7 +542,7 @@ fn selection_shapes(block: &TextBlock, range: Range<usize>, color: Color32) -> V
             egui::pos2(left, row.min_y()),
             egui::pos2(right, row.max_y()),
         )
-        .translate(block.pos.to_vec2());
+        .translate(at.to_vec2());
         let rect = rect.intersect(block.clip);
         if rect.is_positive() {
             shapes.push(Shape::rect_filled(rect, 0.0, color));
@@ -521,9 +582,13 @@ fn selected_text(
         else {
             continue;
         };
-        let piece = slice_chars(block.galley.text(), range);
+        let to_its_end = range.end == block.count() && i < end_block;
+        let mut piece = block.piece(range);
         if piece.is_empty() {
             continue;
+        }
+        if to_its_end && matches!(block.what, What::Text { space: true, .. }) {
+            piece.push(' ');
         }
         let rect = block.rect();
         let same_line = previous.is_some_and(|(group, line, last)| {

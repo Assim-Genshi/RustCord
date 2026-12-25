@@ -2,6 +2,7 @@
 //! Rencord plugins and the UI.
 
 use crate::backend::{Backend, Command, Event};
+use crate::hibernate::{GameMode, View};
 use crate::store::{Page, Store};
 use crate::style::{bold_font, self, Theme};
 use discord::gateway::GatewayEvent;
@@ -674,6 +675,9 @@ pub struct RustCord {
     /// last sent to the backend (None: nothing to show).
     pub custom_rpc_built: Option<serde_json::Value>,
     pub custom_rpc_sent: Option<serde_json::Value>,
+    /// When settings being typed are put in the presence (CustomRPC's, MusicRichPresence's).
+    pub custom_rpc_due: Option<Instant>,
+    pub music_presence_due: Option<(rencord::plugins::music_rich_presence::Config, Instant)>,
     /// Your Discord settings didn't load: when to ask again, and how many
     /// tries failed (activity isn't shared until they're known).
     pub settings_retry: Option<(Instant, u32)>,
@@ -866,7 +870,7 @@ pub struct RustCord {
     /// The in-game overlay (User Settings > Game Overlay); nothing runs
     /// while it is off or no game is in front.
     pub overlay: crate::overlay::Overlay,
-    /// Game Mode / Tray Hibernation state (settings → System).
+    /// Game Mode and the tray's memory saving (Settings → System).
     pub hibernate: crate::hibernate::State,
     /// Which heavy things are open, to hand back what each took once it
     /// closes (see `decompress`).
@@ -1191,6 +1195,8 @@ impl RustCord {
             rpc_due: None,
             custom_rpc_built: None,
             custom_rpc_sent: None,
+            custom_rpc_due: None,
+            music_presence_due: None,
             settings_retry: None,
             games: Default::default(),
             auto_status_seen: false,
@@ -2030,6 +2036,8 @@ impl RustCord {
         self.relationship_undo.clear();
         self.poll_undo.clear();
         self.settings_retry = None;
+        // (Its answer, if one was on its way, is dropped with the session.)
+        self.usrbg_loading = false;
         // Scans asked for, and filters read, for the account that left.
         self.scans.clear();
         self.sensitive_masks.set(None);
@@ -4072,23 +4080,24 @@ impl RustCord {
         self.ctx.request_repaint_after(std::time::Duration::from_millis(after_ms + 20));
     }
 
-    /// Game Mode / Tray Hibernation (#374): decide each frame whether to
-    /// hibernate, let go of decoded pictures and videos on the way in, and
-    /// wake as soon as the window is shown or the game leaves the front.
+    /// Game Mode and the tray's memory saving (`hibernate.rs`): decide what the window shows
+    /// this frame, and let go of decoded pictures and videos on leaving the full interface.
     fn hibernation_tick(&mut self, ctx: &egui::Context) {
         let minimized = (self.window_hidden || ctx.input(|i| i.viewport().minimized == Some(true))) && self.call_popout.is_none();
         let game = self.overlay.foreground_game();
-        let outcome = self.hibernate.update(self.prefs.hibernation, self.prefs.hibernate_on_game, minimized, game, Instant::now());
-        crate::hibernate::set_active(outcome.hibernated);
+        let mode = if self.screen == Screen::Main { self.prefs.game_mode } else { GameMode::Off };
+        let now = crate::hibernate::Now { mode, tray: self.prefs.tray_saves_memory, minimized, game };
+        let outcome = self.hibernate.update(now, |game| self.overlay.game_running(game), Instant::now());
+        let away = outcome.view != View::Full;
+        crate::hibernate::set_active(away);
         if let Some(deadline) = outcome.deadline {
             ctx.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
         }
         if !outcome.changed {
             return;
         }
-        if outcome.hibernated {
-            let why = if game { "a fullscreen game is in front" } else { "minimized in the tray" };
-            log::info!("hibernation: active ({why}); releasing decoded pictures, GIFs, videos and textures");
+        log::info!("game mode: the window now shows {:?}", outcome.view);
+        if away {
             ctx.forget_all_images();
             crate::ui::forget_thumb_textures();
             crate::diagnostics::release_everywhere();
@@ -4096,7 +4105,6 @@ impl RustCord {
             crate::diagnostics::compact_system_heap();
             crate::diagnostics::trim_working_set();
         } else {
-            log::info!("hibernation: ended; restoring the interface");
             ctx.request_repaint();
         }
     }
@@ -6474,12 +6482,13 @@ impl eframe::App for RustCord {
         if self.screen == Screen::Main {
             self.track_navigation();
         }
-        // Game Mode / Tray Hibernation: enter or leave before drawing, so
-        // hibernating skips this frame's interface and waking draws it now.
+        // Before drawing, so that what changes shows in this very frame.
         self.hibernation_tick(ctx);
         let hibernated = crate::hibernate::active();
         self.store.frame = ctx.cumulative_pass_nr() + 1;
-        if !hibernated {
+        if hibernated {
+            self.game_mode_ui(ctx);
+        } else {
             // Under a Nitro client theme: the gradient behind everything (gaps
             // between panels show it, not the window's clear colour).
             // (Over the see-through window each panel lays its own share of the
@@ -6557,9 +6566,9 @@ impl eframe::App for RustCord {
             self.invite_window_ui(ctx);
             self.leaving_ui(ctx);
             self.fake_nitro_ui(ctx);
-            self.incoming_call_ui(ctx);
-            self.toasts_ui(ctx);
         }
+        self.incoming_call_ui(ctx);
+        self.toasts_ui(ctx);
         // (Again: what was just switched off sends nothing more.)
         self.translate_online_tick();
         // Discord's locale arrived (READY) or was changed: its CJK fonts first.
@@ -6575,7 +6584,7 @@ impl eframe::App for RustCord {
                 crate::ui::ui_theme::round_into_pills(ctx);
             }
         }
-        // A call's own window keeps working while RustCord hibernates.
+        // (A call's own window stays as it is in Game Mode.)
         self.call_popout_ui(ctx, paste);
         // Typing indicators expire on their own; the audio seek bar moves.
         // With nothing on screen that changes by itself (nobody typing, no

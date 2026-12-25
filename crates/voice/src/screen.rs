@@ -341,11 +341,13 @@ pub(crate) fn sources() -> Result<Vec<NativeSource>, &'static str> {
     Err("Screen sharing is available on Windows and Linux only")
 }
 
-/// The other applications playing sound now, by name (Linux; elsewhere empty).
+/// The other applications playing sound now, by name (Linux and Windows; elsewhere empty).
 pub(crate) fn audio_apps() -> Vec<String> {
     #[cfg(target_os = "linux")]
     return audio_linux::playing();
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    return capture::playing_apps();
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     Vec::new()
 }
 
@@ -366,11 +368,13 @@ pub(crate) fn chosen_audio_apps() -> Option<Vec<String>> {
     None
 }
 
-/// One application's live playback for the MicSoundboard plugin (Linux only). Dropping it
+/// One application's live playback for the MicSoundboard plugin (Linux and Windows). Dropping it
 /// stops the capture.
 pub(crate) struct AppAudioWorker {
     #[cfg(target_os = "linux")]
     inner: audio_linux::Worker,
+    #[cfg(target_os = "windows")]
+    _inner: capture::OneApp,
 }
 impl AppAudioWorker {
     /// Why the capture ended, once it has (and only once).
@@ -383,7 +387,7 @@ impl AppAudioWorker {
 }
 
 /// Start capturing only the application named `app` (as [`audio_apps`] lists it), streaming
-/// 48 kHz stereo chunks to `send`. Linux only; elsewhere an error.
+/// 48 kHz stereo chunks to `send`. Linux and Windows; elsewhere an error.
 pub(crate) fn start_app_audio(
     app: &str,
     send: tokio::sync::mpsc::Sender<AudioChunk>,
@@ -397,10 +401,12 @@ pub(crate) fn start_app_audio(
         let inner = audio_linux::Worker::start_selected(send, stop, ready, epoch, vec![app.to_string()])?;
         Ok(AppAudioWorker { inner })
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    return capture::OneApp::start(app, send, stop, ready, epoch).map(|_inner| AppAudioWorker { _inner });
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = (app, send, stop, ready, epoch);
-        Err("Application audio capture is available on Linux only")
+        Err("Application audio capture is available on Windows and Linux only")
     }
 }
 

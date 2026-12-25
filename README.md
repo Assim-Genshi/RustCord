@@ -158,8 +158,7 @@ flatpak build-bundle flatpak-repo RustCord-<version>-linux-x86_64.flatpak app.ru
 
 Like the AppImage, it doesn't update itself (RustCord's updater only replaces the `install.sh`
 copy); a Flatpak installed from a repository is updated by `flatpak update`.
-The Flatpak's Cargo sources follow `Cargo.lock` in `packaging/flatpak/cargo-sources.json`;
-regenerate them with `flatpak-cargo-generator.py` when the lock file changes.
+The build downloads the Rust crates `Cargo.lock` names, so it needs the internet.
 
 #### On Arch: the AUR instead
 
@@ -603,7 +602,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | NoReplyMention | NoReplyMention | Replies start with "@" off, so they don't ping the author unless you turn it on. Ignore list for channels. |
 | TextReplace | TextReplace | Your own `find => replace` rules, run on your messages before they're sent (and edits, if you like). |
 | SendTimestamps | SendTimestamps | Write `HH:MM` in a message and it becomes a live Discord timestamp for today, or tomorrow if the time has passed. |
-| MicSoundboard | (none) | Where Discord's soundboard can't be used, sounds play through your mic. Also plays another application's live audio through your mic (Linux), with its own volume. |
+| MicSoundboard | (none) | Where Discord's soundboard can't be used, sounds play through your mic. Also plays another application's live audio through your mic (Windows and Linux), with its own volume. |
 | MemberCount | MemberCount | How many people a server has, and how many are online, in its server-list tooltip and at the top of the member list. |
 | PlatformIndicators | PlatformIndicators | Which devices people are on (desktop, mobile, web or console), beside their names in the member list, DMs and chat. |
 | AnonymiseFileNames | AnonymiseFileNames | Files you upload get a new name (random letters, one you choose, or the time), keeping the extension and spoiler mark. A button on each attachment renames it or keeps its name. |
@@ -822,12 +821,11 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
   title or address shows it's SoundCloud's, so songs from other sites are never sent. No
   account data goes with it
 - Last.fm or ListenBrainz, **only if you turn on** the MusicRichPresence plugin and enter a
-  username: with Last.fm and no API key, RustCord reads your public recent-tracks page on
-  last.fm to find what is playing now (as Vencord's plugin does); with an API key it asks
-  ws.audioscrobbler.com instead. ListenBrainz asks api.listenbrainz.org, or the API and
-  instance URLs you set for a self-hosted server, and may ask coverartarchive.org and
-  musicbrainz.org for cover art and links. The service sees your IP address and username, and
-  the plugin's Last.fm API key stays on your PC and is never written to the logs
+  username: Last.fm needs your own API key, and RustCord then asks ws.audioscrobbler.com what
+  is playing now. ListenBrainz asks api.listenbrainz.org, or the API and instance URLs you set
+  for a self-hosted server, and may ask coverartarchive.org and musicbrainz.org for cover art
+  and links. The service sees your IP address and username, and the plugin's Last.fm API key
+  stays on your PC and is never written to the logs
 - the RustCord registry, **only if you turn on** Settings → Data & Privacy → **Show that I use
   RustCord** (off by default). RustCord then says hello every few minutes with a SHA-256 of
   your user ID, which is what the RustCord badge is made from, and asks about the profiles you

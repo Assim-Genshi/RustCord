@@ -1,8 +1,6 @@
-# Flatpak manifest for RustCord. Builds from this checkout, offline with the
-# vendored Cargo sources, and installs with the GNOME runtime's WebKitGTK 4.1
-# and GStreamer. See README.md, "Linux (experimental)", for the flatpak-builder
-# command. The Cargo sources follow Cargo.lock; regenerate them with
-# flatpak/flatpak-builder-tools' cargo/flatpak-cargo-generator.py when it changes.
+# Flatpak manifest for RustCord. Builds from this checkout and installs with the
+# GNOME runtime's WebKitGTK 4.1 and GStreamer. See README.md, "Linux
+# (experimental)", for the flatpak-builder command.
 app-id: app.rustcord.RustCord
 runtime: org.gnome.Platform
 runtime-version: "50"
@@ -34,11 +32,14 @@ modules:
   - name: rustcord
     buildsystem: simple
     build-options:
+      # Cargo downloads the crates Cargo.lock names. (Flathub builds offline: it would need
+      # them listed as sources, which flatpak-cargo-generator.py makes from Cargo.lock.)
+      build-args:
+        - --share=network
       env:
         CARGO_HOME: /run/build/rustcord/cargo
-        CARGO_NET_OFFLINE: "true"
     build-commands:
-      - cargo build --offline --locked --release -p rustcord
+      - cargo build --locked --release -p rustcord
       - install -Dm755 target/release/rustcord /app/bin/rustcord
       - install -Dm644 apps/rustcord/assets/icon-256.png /app/share/icons/hicolor/256x256/apps/app.rustcord.RustCord.png
       - install -Dm644 apps/rustcord/assets/rustcord.svg /app/share/icons/hicolor/scalable/apps/app.rustcord.RustCord.svg
@@ -56,4 +57,3 @@ modules:
           - .git
           - .flatpak-builder
           - website/node_modules
-      - cargo-sources.json

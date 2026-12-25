@@ -1,21 +1,21 @@
-//! Game Mode / Tray Hibernation (#374): when enabled in Settings → System,
-//! RustCord pauses its interface after [`TRAY_GRACE`] minimized to the tray
-//! (or hidden in the notification area), or at once while a fullscreen game
-//! is in front (`hibernate_on_game`). While hibernated the UI is not drawn
-//! and decoded pictures, GIFs, videos and textures are let go. Voice calls,
-//! the Gateway, sounds, notifications and Rich Presence are untouched, and
-//! the next frame after the window is shown (or the game leaves the front)
-//! draws the interface again.
+//! Game Mode and the tray's memory saving (Settings > System, both off until chosen).
+//!
+//! - Game Mode: while a game is open, RustCord's window is blank, or shows one chat as plain
+//!   text (`ui/game_mode.rs`).
+//! - Tray: [`TRAY_GRACE`] after RustCord is minimized or hidden, its pictures, GIFs and
+//!   videos are let go.
+//!
+//! Either way nothing animates. Calls, messages, sounds, notifications and Rich Presence keep
+//! running, and the next frame draws everything again.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// How long RustCord waits after being minimized or hidden before it
-/// hibernates, so a quick look at the tray doesn't release everything.
+/// How long after being minimized or hidden RustCord lets its pictures go, so that a quick
+/// trip to the tray doesn't.
 pub const TRAY_GRACE: Duration = Duration::from_secs(15);
 
-/// Whether the interface is hibernated right now (read by the animation
-/// flags and the UI).
+/// Whether the ordinary interface is put away right now (read wherever something animates).
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub fn active() -> bool {
@@ -26,70 +26,91 @@ pub(crate) fn set_active(on: bool) {
     ACTIVE.store(on, Ordering::Relaxed);
 }
 
-/// What the state machine decided for one look at the minimal state.
+/// What RustCord's window does while a game is open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GameMode {
+    /// Nothing changes.
+    #[default]
+    Off,
+    /// Blank while the game is in front.
+    Blank,
+    /// One chat as plain text until the game closes.
+    Text,
+}
+
+/// What RustCord's window shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum View {
+    #[default]
+    Full,
+    Blank,
+    Text,
+}
+
+/// The settings, and what is seen this frame.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Now {
+    pub mode: GameMode,
+    /// Pictures are let go in the tray.
+    pub tray: bool,
+    /// The window is minimized or hidden.
+    pub minimized: bool,
+    /// The game in front.
+    pub game: Option<isize>,
+}
+
+/// What one look decided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Update {
-    /// Whether RustCord is hibernated now.
-    pub hibernated: bool,
-    /// It just entered or left hibernation.
+    pub view: View,
+    /// It was another view until now.
     pub changed: bool,
-    /// When the tray grace period ends (a repaint is due then), if waiting.
+    /// When [`TRAY_GRACE`] ends, while it runs: a frame is due then.
     pub deadline: Option<Instant>,
 }
 
-/// The hibernation state: whether it is active, and since when the window
-/// has been minimized or hidden in the tray.
 #[derive(Default)]
 pub struct State {
-    hibernated: bool,
+    view: View,
     tray_since: Option<Instant>,
+    /// The game Game Mode is on for.
+    game: Option<isize>,
+    /// The game in front at the last look.
+    front: Option<isize>,
+    /// "Open RustCord" was clicked: the full window stays until a game comes to the front again.
+    opened: bool,
 }
 
 impl State {
-    /// One look: `enabled` is the master setting, `on_game` the fullscreen
-    /// game toggle, `minimized` says the window is in the tray or minimized,
-    /// and `game` says a game is in the window in front.
-    pub fn update(
-        &mut self,
-        enabled: bool,
-        on_game: bool,
-        minimized: bool,
-        game: bool,
-        now: Instant,
-    ) -> Update {
-        if !enabled {
-            self.tray_since = None;
-            let changed = std::mem::replace(&mut self.hibernated, false);
-            return Update {
-                hibernated: false,
-                changed,
-                deadline: None,
-            };
+    pub fn view(&self) -> View {
+        self.view
+    }
+
+    /// Show all of RustCord until a game comes to the front again.
+    pub fn open(&mut self) {
+        self.opened = true;
+    }
+
+    /// `running`: whether a game seen before is still open.
+    pub fn update(&mut self, now: Now, running: impl Fn(isize) -> bool, at: Instant) -> Update {
+        if now.game.is_some() && self.front.is_none() {
+            self.opened = false;
         }
-        let tray_since = match (minimized, self.tray_since) {
-            (true, Some(since)) => since,
-            (true, None) => {
-                self.tray_since = Some(now);
-                now
-            }
-            (false, _) => {
-                self.tray_since = None;
-                now
-            }
+        self.front = now.game;
+        let known = now.game.or_else(|| self.game.filter(|game| running(*game)));
+        self.game = known.filter(|_| now.mode != GameMode::Off && !self.opened);
+        let playing = match now.mode {
+            GameMode::Off => View::Full,
+            // (Blank only behind the game: RustCord or another app in front shows it again.)
+            GameMode::Blank if self.game.is_some() && now.game.is_some() => View::Blank,
+            GameMode::Text if self.game.is_some() => View::Text,
+            GameMode::Blank | GameMode::Text => View::Full,
         };
-        let tray_due = minimized && now.saturating_duration_since(tray_since) >= TRAY_GRACE;
-        let game_due = game && on_game;
-        let want = tray_due || game_due;
-        let changed = self.hibernated != want;
-        self.hibernated = want;
-        let deadline = (!self.hibernated && minimized && !game_due)
-            .then(|| tray_since.checked_add(TRAY_GRACE))
-            .flatten();
-        Update {
-            hibernated: self.hibernated,
-            changed,
-            deadline,
-        }
+        self.tray_since = (now.tray && now.minimized).then(|| self.tray_since.unwrap_or(at));
+        let due = self.tray_since.map(|since| since + TRAY_GRACE);
+        let view = if due.is_some_and(|due| at >= due) { View::Blank } else { playing };
+        Update { view, changed: std::mem::replace(&mut self.view, view) != view, deadline: due.filter(|due| at < *due) }
     }
 }
 
@@ -97,144 +118,68 @@ impl State {
 mod tests {
     use super::*;
 
-    #[test]
-    fn waits_for_the_grace_period_in_the_tray() {
-        let start = Instant::now();
-        let mut state = State::default();
-        let first = state.update(true, true, true, false, start);
-        assert!(!first.hibernated);
-        assert!(!first.changed);
-        assert_eq!(first.deadline, start.checked_add(TRAY_GRACE));
+    const GAME: Option<isize> = Some(7);
 
-        let early = state.update(true, true, true, false, start + Duration::from_secs(5));
-        assert!(!early.hibernated);
-        assert!(!early.changed);
-        assert_eq!(early.deadline, start.checked_add(TRAY_GRACE));
-
-        let mid = state.update(true, true, true, false, start + Duration::from_secs(14));
-        assert!(!mid.hibernated);
-        assert!(!mid.changed);
-
-        let due = state.update(true, true, true, false, start + TRAY_GRACE);
-        assert!(due.hibernated);
-        assert!(due.changed);
-        assert_eq!(due.deadline, None);
-
-        let still = state.update(
-            true,
-            true,
-            true,
-            false,
-            start + TRAY_GRACE + Duration::from_secs(10),
-        );
-        assert!(still.hibernated);
-        assert!(!still.changed);
-        assert_eq!(still.deadline, None);
+    fn look(state: &mut State, mode: GameMode, game: Option<isize>, open: bool) -> View {
+        state.update(Now { mode, game, ..Default::default() }, |_| open, Instant::now()).view
     }
 
     #[test]
-    fn shows_the_window_and_wakes_at_once() {
+    fn the_tray_lets_pictures_go_after_the_grace_period() {
         let start = Instant::now();
         let mut state = State::default();
-        state.update(true, true, true, false, start);
-        assert!(
-            state
-                .update(true, true, true, false, start + TRAY_GRACE)
-                .hibernated
-        );
-
-        let woke = state.update(
-            true,
-            true,
-            false,
-            false,
-            start + TRAY_GRACE + Duration::from_secs(1),
-        );
-        assert!(!woke.hibernated);
-        assert!(woke.changed);
-        assert_eq!(woke.deadline, None);
+        let tray = Now { tray: true, minimized: true, ..Default::default() };
+        let secs = |s| start + Duration::from_secs(s);
+        assert_eq!(state.update(tray, |_| false, start), Update { view: View::Full, changed: false, deadline: Some(start + TRAY_GRACE) });
+        assert_eq!(state.update(tray, |_| false, secs(14)).view, View::Full);
+        assert_eq!(state.update(tray, |_| false, secs(15)), Update { view: View::Blank, changed: true, deadline: None });
+        assert!(!state.update(tray, |_| false, secs(16)).changed);
+        // Shown again: everything is back at once, and the next trip waits again.
+        assert_eq!(state.update(Now { minimized: false, ..tray }, |_| false, secs(17)), Update { view: View::Full, changed: true, deadline: None });
+        assert_eq!(state.update(tray, |_| false, secs(30)).deadline, Some(secs(45)));
+        // Off: never.
+        assert_eq!(state.update(Now { tray: false, ..tray }, |_| false, secs(90)), Update { view: View::Full, changed: false, deadline: None });
     }
 
     #[test]
-    fn a_quick_tray_visit_restarts_the_grace_period() {
-        let start = Instant::now();
+    fn blank_only_while_the_game_is_in_front() {
         let mut state = State::default();
-        state.update(true, true, true, false, start);
-        let shown = state.update(true, true, false, false, start + Duration::from_secs(10));
-        assert_eq!(shown.deadline, None);
-        let again = state.update(true, true, true, false, start + Duration::from_secs(20));
-        assert_eq!(
-            again.deadline,
-            (start + Duration::from_secs(20)).checked_add(TRAY_GRACE)
-        );
-        assert!(!again.hibernated);
+        assert_eq!(look(&mut state, GameMode::Off, GAME, true), View::Full);
+        assert_eq!(look(&mut state, GameMode::Blank, GAME, true), View::Blank);
+        assert_eq!(look(&mut state, GameMode::Blank, None, true), View::Full);
+        assert_eq!(look(&mut state, GameMode::Blank, GAME, true), View::Blank);
     }
 
     #[test]
-    fn a_fullscreen_game_hibernates_at_once_and_can_be_switched_off() {
-        let start = Instant::now();
+    fn the_text_chat_stays_until_the_game_closes() {
         let mut state = State::default();
-
-        let game = state.update(true, true, false, true, start);
-        assert!(game.hibernated);
-        assert!(game.changed);
-        assert_eq!(game.deadline, None);
-
-        let gone = state.update(true, true, false, false, start + Duration::from_secs(1));
-        assert!(!gone.hibernated);
-        assert!(gone.changed);
-
-        // With the game toggle off the game is ignored.
-        let off = state.update(true, false, false, true, start + Duration::from_secs(2));
-        assert!(!off.hibernated);
-        assert!(!off.changed);
-
-        // And switching the toggle off while hibernated wakes the UI.
-        state.update(true, true, false, true, start + Duration::from_secs(3));
-        let woke = state.update(true, false, false, true, start + Duration::from_secs(4));
-        assert!(!woke.hibernated);
-        assert!(woke.changed);
+        assert_eq!(look(&mut state, GameMode::Text, None, true), View::Full, "no game yet");
+        assert_eq!(look(&mut state, GameMode::Text, GAME, true), View::Text);
+        assert_eq!(look(&mut state, GameMode::Text, None, true), View::Text, "typing in RustCord, the game still open");
+        assert_eq!(look(&mut state, GameMode::Text, None, false), View::Full, "the game closed");
+        assert_eq!(look(&mut state, GameMode::Text, None, true), View::Full, "and is forgotten");
     }
 
     #[test]
-    fn disabling_the_master_switch_wakes_and_forgets_the_tray_timer() {
-        let start = Instant::now();
-        let mut state = State::default();
-        state.update(true, true, true, false, start);
-        let disabled = state.update(false, true, true, false, start + Duration::from_secs(5));
-        assert!(!disabled.hibernated);
-        assert!(!disabled.changed);
-        assert_eq!(disabled.deadline, None);
-
-        let enabled_again = state.update(true, true, true, false, start + Duration::from_secs(30));
-        assert!(!enabled_again.hibernated);
-        assert_eq!(
-            enabled_again.deadline,
-            (start + Duration::from_secs(30)).checked_add(TRAY_GRACE)
-        );
+    fn opening_rustcord_lasts_until_the_game_is_back_in_front() {
+        for mode in [GameMode::Text, GameMode::Blank] {
+            let mut state = State::default();
+            assert_ne!(look(&mut state, mode, GAME, true), View::Full);
+            state.open();
+            // (The click arrives before the system says the game left the front.)
+            assert_eq!(look(&mut state, mode, GAME, true), View::Full);
+            assert_eq!(look(&mut state, mode, None, true), View::Full);
+            assert_ne!(look(&mut state, mode, GAME, true), View::Full);
+        }
     }
 
     #[test]
-    fn hibernating_in_the_tray_survives_the_game_toggle_off() {
+    fn the_tray_goes_before_the_text_chat() {
         let start = Instant::now();
         let mut state = State::default();
-        state.update(true, true, true, false, start);
-        assert!(
-            state
-                .update(true, true, true, false, start + TRAY_GRACE)
-                .hibernated
-        );
-        let woke = state.update(
-            true,
-            false,
-            true,
-            false,
-            start + TRAY_GRACE + Duration::from_secs(1),
-        );
-        assert!(
-            woke.hibernated,
-            "still in the tray and past the grace period"
-        );
-        assert!(!woke.changed);
+        let now = Now { mode: GameMode::Text, tray: true, minimized: true, game: GAME };
+        assert_eq!(state.update(now, |_| true, start).view, View::Text);
+        assert_eq!(state.update(now, |_| true, start + TRAY_GRACE).view, View::Blank);
+        assert_eq!(state.update(Now { minimized: false, ..now }, |_| true, start + TRAY_GRACE).view, View::Text);
     }
 }

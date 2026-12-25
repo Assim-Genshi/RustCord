@@ -63,6 +63,7 @@ pub mod stage;
 pub mod gate;
 pub mod super_reactions;
 pub mod switcher;
+mod game_mode;
 mod system_lines;
 pub mod emoji_popout;
 pub mod expression_favorites;
@@ -183,6 +184,7 @@ impl RustCord {
         let location: Option<(Option<String>, String)> = match self.screen {
             Screen::Login => Some((None, "RustCord".into())),
             Screen::Main if self.discover.is_some() => Some((Some("discover:".into()), crate::i18n::tr("Discover").into())),
+            Screen::Main if crate::hibernate::active() => Some((None, crate::i18n::tr("Game Mode").into())),
             Screen::Main => match self.current_guild {
                 Some(crate::app::FAVORITES) => Some((Some(format!("glyph:{}", icon::STAR)), crate::i18n::tr("Favourites").into())),
                 // A server without an icon gets its acronym tile, as in Discord.
@@ -234,7 +236,8 @@ impl RustCord {
                         }
                     }
                 }
-                let main = self.screen == Screen::Main;
+                // (Game Mode shows one chat: nothing to go to.)
+                let main = self.screen == Screen::Main && !crate::hibernate::active();
                 // Help and Inbox, left of the window buttons.
                 let mut open_inbox = None;
                 if main {
@@ -1954,7 +1957,7 @@ const THUMBS_KEPT: usize = 256;
 type Thumbs = std::collections::HashMap<String, (Option<egui::TextureHandle>, u64)>;
 static THUMBS: std::sync::Mutex<Option<Thumbs>> = std::sync::Mutex::new(None);
 
-/// Let go of the blurred preview textures (Game Mode / Tray Hibernation).
+/// Let go of the blurred preview textures (Game Mode, or RustCord in the tray).
 pub(crate) fn forget_thumb_textures() {
     *THUMBS.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }

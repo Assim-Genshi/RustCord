@@ -460,15 +460,16 @@ fn rail_pill(ui: &Ui, t: &Theme, row: Rect, icon: Rect, h: f32) {
 
 /// A server's picture at `icon`. Grown by the Dock it is the bigger picture
 /// Discord's CDN has, once loaded (the 40 px one until then), so it stays sharp.
-/// Animated server icons go through the shared animation player.
-fn paint_rail_picture(ui: &Ui, icon: Rect, url: &str) -> bool {
+/// An animated one moves while `playing`: pointed at, as on Discord.
+fn paint_rail_picture(ui: &Ui, icon: Rect, url: &str, playing: bool) -> bool {
+    let playing = playing && super::animating();
     if icon.width() > 40.5 {
         let big = super::cdn_size(40.0 * super::dock::MAX * ui.ctx().pixels_per_point());
-        if super::paint_squircle_image(ui, icon, &super::anim(&super::sized(url, big))) {
+        if super::paint_squircle_image(ui, icon, &super::anim_if(&super::sized(url, big), playing)) {
             return true;
         }
     }
-    super::paint_squircle_image(ui, icon, &super::anim(url))
+    super::paint_squircle_image(ui, icon, &super::anim_if(url, playing))
 }
 
 /// The red count in a server icon's bottom-right corner (Discord: 16 px tall,
@@ -512,7 +513,7 @@ fn server_icon(ui: &mut Ui, t: &Theme, a: IconArgs) -> Response {
     // (Pressed, the icon shrinks; its selection pill stays.)
     super::press::target(resp.id, icon_rect);
     let hot = a.selected || resp.hovered();
-    let drawn = a.url.as_deref().is_some_and(|url| paint_rail_picture(ui, icon_rect, url));
+    let drawn = a.url.as_deref().is_some_and(|url| paint_rail_picture(ui, icon_rect, url, resp.hovered()));
     if !drawn {
         super::dock::scaled(ui, rest, icon_rect, |ui| {
             if a.home {
@@ -1808,7 +1809,7 @@ impl RustCord {
                 if let Some(color) = folder_color {
                     super::fill_squircle(ui.painter(), rect, color.gamma_multiply(0.4));
                     ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon::FOLDER, icon_font(22.0), color);
-                } else if !url.as_deref().is_some_and(|url| super::paint_squircle_image(ui, rect, &super::anim(url))) {
+                } else if !url.as_deref().is_some_and(|url| super::paint_squircle_image(ui, rect, &super::anim_if(url, false))) {
                     super::fill_squircle(ui.painter(), rect, t.accent);
                     ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, crate::style::medium(16.0), Color32::WHITE);
                 }

@@ -1,10 +1,10 @@
 // RustCord addition (not from Serein); MIT OR Apache-2.0 like the rest of the crate.
 //! Live playback from another application, played into your own outgoing voice
-//! (RustCord's MicSoundboard plugin). On Linux the capture reuses the per-application
-//! isolation of Go Live's system audio (`screen/audio_linux.rs`): the application's
-//! sink-input monitor is recorded, mixed to mono at 48 kHz, scaled by the plugin's
+//! (RustCord's MicSoundboard plugin). The capture reuses the per-application isolation of
+//! Go Live's system audio (`screen/audio_linux.rs`, `screen/audio_windows.rs`): the
+//! application's own playback is recorded, mixed to mono at 48 kHz, scaled by the plugin's
 //! application volume and handed to the call's audio worker through the live ring in
-//! `mic_sound.rs`. Elsewhere capture is unavailable and starting it returns an error.
+//! `mic_sound.rs`. On macOS capture is unavailable and starting it returns an error.
 use crate::Shared;
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, Ordering},
@@ -33,7 +33,8 @@ pub(crate) fn start(shared: Arc<Shared>, app: &str, volume: f32) -> Result<AppAu
             let mut mono = Vec::with_capacity(crate::screen::MAX_AUDIO_SAMPLES / 2);
             while let Some(chunk) = chunks.blocking_recv() {
                 let gain = f32::from_bits(thread_volume.load(Ordering::Relaxed));
-                if gain <= 0.0 {
+                // (A quiet application isn't sent: its silence would keep your voice on air.)
+                if gain <= 0.0 || chunk.samples.iter().all(|s| s.abs() < 1e-4) {
                     continue;
                 }
                 downmix(&chunk.samples, gain, &mut mono);
