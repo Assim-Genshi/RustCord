@@ -866,6 +866,7 @@ impl RustCord {
                 self.api("us:proto-get", reqwest::Method::GET, "/users/@me/settings-proto/1", None);
             }
         }
+        self.better_sessions_view_tick(ctx);
         if !self.settings_open {
             return;
         }
@@ -1405,31 +1406,104 @@ impl RustCord {
     /// One logged-in device in Settings → Devices, with its Log Out.
     fn device_card(&mut self, ui: &mut Ui, t: &Theme, dev: &Value, can_log_out: bool) {
         let info = &dev["client_info"];
-        let os = info["os"].as_str().unwrap_or(crate::i18n::tr("Unknown device"));
-        let platform = info["platform"].as_str().unwrap_or("");
-        let place = info["location"].as_str().unwrap_or("");
+        let os = info["os"].as_str().unwrap_or(crate::i18n::tr("Unknown device")).to_string();
+        let platform = info["platform"].as_str().unwrap_or("").to_string();
+        let place = info["location"].as_str().unwrap_or("").to_string();
         let hash = dev["id_hash"].as_str().unwrap_or("").to_string();
-        let name = if platform.is_empty() { os.to_string() } else { format!("{os} · {platform}") };
+        let better = self.rencord.enabled(rencord::plugins::better_sessions::ID).is_some();
+        if better {
+            self.better_sessions_ensure_loaded();
+        }
+        let session = rencord::plugins::better_sessions::Session {
+            id_hash: hash.clone(),
+            client_info: rencord::plugins::better_sessions::ClientInfo { os, platform, location: place.clone() },
+        };
+        let default_name = rencord::plugins::better_sessions::default_name(&session.client_info);
+        let (display_name, is_new, saved_name, editing) = if better {
+            let saved = self.better_sessions.saved();
+            (saved.display_name(&session), saved.is_new(&hash), saved.get(&hash).map(|s| s.name.clone()), self.better_sessions.editing.as_deref() == Some(hash.as_str()))
+        } else {
+            (default_name.clone(), false, None, false)
+        };
+        let timestamp = crate::better_sessions::format_timestamp(dev);
         let mut log_out = false;
+        let mut rename = false;
+        let mut save_rename = false;
+        let mut cancel_rename = false;
+        let mut reset_name = false;
+        let mut rename_value = self.better_sessions.rename.clone();
         Frame::none().fill(overlay(0.04)).rounding(8.0).inner_margin(Margin::symmetric(14.0, 10.0)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(&name).font(crate::style::medium(15.0)).color(t.header_primary));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(RichText::new(&display_name).font(crate::style::medium(15.0)).color(t.header_primary));
+                        if is_new {
+                            Frame::none().fill(t.danger).rounding(4.0).inner_margin(Margin::symmetric(5.0, 1.0)).show(ui, |ui| {
+                                ui.label(RichText::new(crate::i18n::tr("NEW")).size(11.0).color(Color32::WHITE));
+                            });
+                        }
+                    });
                     if !place.is_empty() {
-                        ui.label(RichText::new(place).size(13.0).color(t.text_muted));
+                        ui.label(RichText::new(&place).size(13.0).color(t.text_muted));
+                    }
+                    if better {
+                        if let Some(time) = &timestamp {
+                            ui.label(RichText::new(crate::i18n::trf("Last used: {time}", &[("time", time)])).size(13.0).color(t.text_muted));
+                        }
                     }
                 });
-                if can_log_out && !hash.is_empty() {
+                if (can_log_out && !hash.is_empty()) || (better && !hash.is_empty()) {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        log_out = secondary_button(ui, t, "Log Out").clicked();
+                        if can_log_out && !hash.is_empty() {
+                            log_out = secondary_button(ui, t, "Log Out").clicked();
+                        }
+                        if better && !hash.is_empty() {
+                            rename = Button::secondary("Rename").size(Size::Sm).show(ui, t).clicked();
+                        }
                     });
                 }
             });
+            if editing {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let field = ui.add(TextEdit::singleline(&mut rename_value).hint_text(&default_name).desired_width(220.0));
+                    if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        save_rename = true;
+                    }
+                    if Button::primary("Save").size(Size::Sm).show(ui, t).clicked() {
+                        save_rename = true;
+                    }
+                    if Button::secondary("Cancel").size(Size::Sm).show(ui, t).clicked() {
+                        cancel_rename = true;
+                    }
+                    if super::button::text_button(ui, "Reset Name", 12.0, t.text_link).clicked() {
+                        reset_name = true;
+                    }
+                });
+            }
         });
+        if editing {
+            if reset_name {
+                rename_value.clear();
+            }
+            self.better_sessions.rename = rename_value;
+        }
+        if cancel_rename {
+            self.better_sessions.editing = None;
+            self.better_sessions.rename.clear();
+        } else if save_rename {
+            let name = self.better_sessions.rename.clone();
+            self.better_sessions_rename(&hash, &name);
+        }
+        if rename {
+            self.better_sessions.rename = saved_name.clone().unwrap_or_default();
+            self.better_sessions.editing = Some(hash.clone());
+        }
         ui.add_space(6.0);
         if log_out {
-            self.account_edit = crate::features::AccountEdit { kind: 4, device: hash.clone(), device_name: name, ..Default::default() };
+            self.account_edit = crate::features::AccountEdit { kind: 4, device: hash.clone(), device_name: display_name, ..Default::default() };
         }
         if self.account_edit.kind == 4 && self.account_edit.device == hash {
             self.account_editor(ui, t, 4);

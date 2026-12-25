@@ -229,6 +229,7 @@ pub struct RustCord {
 
     pub store: Store,
     pub rencord: Rencord,
+    pub better_sessions: crate::better_sessions::BetterSessions,
 
     pub theme: Theme,
     pub theme_css: String,
@@ -957,6 +958,7 @@ impl RustCord {
             theme_extra: ThemeExtra::default(),
             plugin_search: Default::default(),
             rencord,
+            better_sessions: Default::default(),
             current_guild: None,
             current_channel: None,
             last_channel: nav.as_ref().map(|n| n.last_channel.iter().copied().collect()).unwrap_or_default(),
@@ -6387,6 +6389,7 @@ impl eframe::App for RustCord {
         self.spotify_panel_tick(ctx);
         self.spam_warnings_tick();
         self.saved_tick();
+        self.better_sessions_tick(ctx);
         self.registry_tick();
         self.do_not_track_tick();
         self.calls_tick();

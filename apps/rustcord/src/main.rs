@@ -29,6 +29,7 @@ mod audio;
 mod autostart;
 mod backdrop;
 mod backend;
+mod better_sessions;
 mod browser_locale;
 mod compress;
 mod dates;
