@@ -34,6 +34,7 @@ mod text_replace;
 pub mod translate;
 pub mod ui_plugins;
 mod unindent;
+pub mod usrbg;
 pub mod view_profile_picture;
 pub mod vencord_ui;
 pub mod voice_chat_double_click;
@@ -71,6 +72,7 @@ pub use text_replace::TextReplace;
 pub use translate::Translate;
 pub use ui_plugins::{CallTimer, Dock, ReadAllNotificationsButton, ShowMeYourName, TypingIndicator, TypingTweaks};
 pub use unindent::Unindent;
+pub use usrbg::Usrbg;
 pub use view_profile_picture::ViewProfilePicture;
 pub use vencord_ui::{
     CharacterCounter, CopyFileContents, FriendsSince, ImageFilename, RelationshipNotifier, ReplyTimestamp, ServerListIndicators, ShowTimeoutDuration,
@@ -144,6 +146,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(StaffTag),
         Box::new(ServerDetails),
         Box::new(ViewProfilePicture),
+        Box::new(Usrbg),
         Box::new(CharacterCounter),
         Box::new(CopyFileContents),
         Box::new(FriendsSince),
@@ -188,7 +191,7 @@ mod port_tests {
     #[test]
     fn new_ports_are_registered_once_and_off_by_default() {
         let entries = builtin();
-        for id in ["CopyUserURLs", "CopyEmojiMarkdown", "VoiceDownload", "AlwaysExpandRoles", "ForceOwnerCrown", "BetterRoleDot", "PlainFolderIcon", "NoServerEmojis", "QuickMention", "NoTypingAnimation", "BetterSessions", "CustomRPC", "MusicRichPresence"] {
+        for id in ["CopyUserURLs", "CopyEmojiMarkdown", "VoiceDownload", "AlwaysExpandRoles", "ForceOwnerCrown", "BetterRoleDot", "PlainFolderIcon", "NoServerEmojis", "QuickMention", "NoTypingAnimation", "BetterSessions", "CustomRPC", "MusicRichPresence", "USRBG"] {
             let mut matches = entries.iter().map(|p| p.meta()).filter(|meta| meta.id == id);
             let meta = matches.next().expect("registered");
             assert!(matches.next().is_none());

@@ -6,6 +6,18 @@ Rencord uses [wasmi](https://github.com/wasmi-labs/wasmi) (MIT or Apache-2.0)
 and [wasmparser](https://github.com/bytecodealliance/wasm-tools) (Apache-2.0
 with LLVM exceptions) to validate and interpret external plugins.
 
+## USRBG (the USRBG plugin)
+
+The USRBG plugin (`crates/rencord/src/plugins/usrbg.rs`) is an independent
+Rust implementation, ported for RustCord by MattiaPARRINELLO from the behaviour
+of Vencord's
+[USRBG plugin](https://github.com/Vendicated/Vencord/tree/main/src/plugins/usrbg)
+(GPL-3.0, Copyright (c) 2023 Vendicated and contributors; authors AutumnVN,
+katlyn, pylix and TheKodeToad) and the
+[USRBG project](https://github.com/AutumnVN/usrbg) by AutumnVN. No Vencord code
+is copied. The banner list and images are served by usrgb.is-hardly.online and
+belong to their respective users and the USRBG project.
+
 ## Serein
 
 Parts of RustCord are adapted from [Serein](https://github.com/ViceVerse-cz/Serein)

@@ -161,6 +161,8 @@ pub enum Command {
     FetchTextPreview(String),
     /// A Spotify player page (`open.spotify.com/embed/…`), for a link's card.
     FetchSpotifyPage(String),
+    /// USRBG's public list of user banners (the USRBG plugin).
+    FetchUsrbg,
     /// Quests + Orbs balance.
     FetchQuests,
     /// Accept a quest (with its sealed traffic metadata), then refresh.
@@ -356,6 +358,8 @@ pub enum Event {
     TextPreview { url: String, result: Result<(String, u64), String> },
     /// A Spotify player page's facts, by player address.
     SpotifyPage { src: String, result: Result<crate::ui::spotify_card::Details, String> },
+    /// USRBG's public list of user banners, for the USRBG plugin.
+    Usrbg { result: Result<rencord::plugins::usrbg::Data, String> },
     Profile { user: Id, guild: Option<Id>, result: Result<UserProfile, String> },
     /// A DM channel object to switch to.
     DmOpened(serde_json::Value),
@@ -2291,6 +2295,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 });
             }
             Command::FetchSpotifyPage(src) => spawn_spotify_page(http.plain_client().clone(), src, em.clone()),
+            Command::FetchUsrbg => spawn_usrbg_fetch(http.plain_client().clone(), em.clone()),
             Command::DetectedGame(game) => {
                 if let Ok(mut p) = presence.lock() {
                     p.set_detected(game);
@@ -2607,6 +2612,41 @@ async fn fetch_spotify_page(client: &reqwest::Client, src: &str) -> Result<crate
         return Err(format!("the page answered {status}"));
     }
     crate::ui::spotify_card::parse(&String::from_utf8_lossy(&body))
+}
+
+/// USRBG's banner list is about 6 MB today; a larger answer is refused.
+const USRBG_MAX_BYTES: usize = 32 * 1024 * 1024;
+
+/// Fetch USRBG's public banner list for the USRBG plugin. The plain client
+/// carries no Discord token or headers; only USRBG's documented host is asked.
+pub fn spawn_usrbg_fetch(client: reqwest::Client, em: Emitter) {
+    tokio::spawn(async move {
+        let result = fetch_usrbg(&client).await;
+        em.emit(Event::Usrbg { result });
+    });
+}
+
+async fn fetch_usrbg(client: &reqwest::Client) -> Result<rencord::plugins::usrbg::Data, String> {
+    let url = rencord::plugins::usrbg::API_URL;
+    let mut resp = client
+        .get(url)
+        .timeout(std::time::Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("USRBG answered {status}"));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url().to_string())? {
+        body.extend_from_slice(&chunk);
+        if body.len() > USRBG_MAX_BYTES {
+            return Err("USRBG's banner list is too large".into());
+        }
+    }
+    let text = String::from_utf8(body).map_err(|_| "USRBG's banner list isn't UTF-8".to_string())?;
+    rencord::plugins::usrbg::Data::parse(&text)
 }
 
 pub fn spawn_wallpaper_fetch(client: reqwest::Client, url: String, backdrop: rencord::theme::Backdrop, view: [f32; 2], em: Emitter) {
