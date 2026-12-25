@@ -689,6 +689,9 @@ pub struct RustCord {
     /// What the backend was last told about "Listening to SoundCloud" (None:
     /// to be told again, as after a new session).
     pub soundcloud_sent: Option<bool>,
+    /// What the backend was last told about MusicRichPresence (None: to be
+    /// told again after a new session; Some(None): off or unconfigured).
+    pub music_presence_sent: Option<Option<rencord::plugins::music_rich_presence::Config>>,
     /// First message of each message request.
     pub request_previews: HashMap<Id, Message>,
     pub add_friend_input: String,
@@ -1186,6 +1189,7 @@ impl RustCord {
             spotify_at: None,
             spotify_fresh: false,
             soundcloud_sent: None,
+            music_presence_sent: None,
             registry: HashMap::new(),
             registry_unsaved: None,
             registry_every: crate::registry::DEFAULT_EVERY,
@@ -2656,6 +2660,7 @@ impl RustCord {
                 self.spotify_fresh = true;
                 self.spotify_at = None;
                 self.soundcloud_sent = None;
+                self.music_presence_sent = None;
                 self.sync_rpc_presence();
                 // CustomRPC starts afresh with the session (timestamps too).
                 self.custom_rpc_sent = None;
@@ -6434,6 +6439,7 @@ impl eframe::App for RustCord {
         self.camera_tick();
         self.spotify_tick();
         self.soundcloud_tick();
+        self.music_presence_tick();
         self.rpc_tick();
         self.games_tick();
         self.auto_game_status_tick();

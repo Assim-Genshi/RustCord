@@ -67,7 +67,12 @@ pub struct SelfPresence {
     detected: Option<Value>,
     spotify: Option<Value>,
     soundcloud: Option<Value>,
+<<<<<<< HEAD
     custom_rpc: Option<Value>,
+=======
+    /// Rencord MusicRichPresence's listening/playing activity.
+    music: Option<Value>,
+>>>>>>> refs/pr/626
     idle_since: Option<u64>,
     afk: bool,
     afk_timeout: u32,
@@ -86,7 +91,11 @@ impl Default for SelfPresence {
             detected: None,
             spotify: None,
             soundcloud: None,
+<<<<<<< HEAD
             custom_rpc: None,
+=======
+            music: None,
+>>>>>>> refs/pr/626
             idle_since: None,
             afk: false,
             afk_timeout: 60,
@@ -152,6 +161,7 @@ impl SelfPresence {
         self.push();
     }
 
+<<<<<<< HEAD
     /// CustomRPC's activity (already shaped for the gateway); `None` clears
     /// it. Games, Spotify and SoundCloud stay as they are.
     pub fn set_custom_rpc(&mut self, activity: Option<Value>) {
@@ -166,6 +176,31 @@ impl SelfPresence {
     pub fn hide_activities(&mut self) {
         self.games.clear();
         (self.detected, self.spotify, self.soundcloud, self.custom_rpc) = (None, None, None, None);
+=======
+    /// MusicRichPresence's activity (the Rencord plugin): sent only when it
+    /// changed, and hidden like every other activity while invisible.
+    pub fn set_music_rich_presence(&mut self, music: Option<Value>) {
+        if self.music == music {
+            return;
+        }
+        self.music = music;
+        self.push();
+    }
+
+    /// Whether MusicRichPresence should stay hidden: another listening
+    /// activity (Spotify or SoundCloud) when `hide_with_spotify`, or any other
+    /// activity besides the custom status when `hide_with_activity`.
+    pub fn music_hidden(&self, hide_with_spotify: bool, hide_with_activity: bool) -> bool {
+        let other_listening = self.spotify.is_some() || self.soundcloud.is_some();
+        let other_activity = other_listening || !self.games.is_empty() || self.detected.is_some();
+        (hide_with_spotify && other_listening) || (hide_with_activity && other_activity)
+    }
+
+    /// Nothing you play or listen to any more, all at once.
+    pub fn hide_activities(&mut self) {
+        self.games.clear();
+        (self.detected, self.spotify, self.soundcloud, self.music) = (None, None, None, None);
+>>>>>>> refs/pr/626
         self.push();
     }
 
@@ -207,11 +242,16 @@ impl SelfPresence {
         all.extend(self.detected.iter().filter(|d| !self.games.iter().any(|g| g["name"] == d["name"])).cloned());
         all.extend(self.spotify.clone());
         all.extend(self.soundcloud.clone());
+<<<<<<< HEAD
         // CustomRPC joins after one_game: it may be Playing too, and a game's
         // own Rich Presence must keep the place one_game gave it.
         let mut all = one_game(all);
         all.extend(self.custom_rpc.iter().cloned());
         all
+=======
+        all.extend(self.music.clone());
+        one_game(all)
+>>>>>>> refs/pr/626
     }
 
     fn push(&self) {
@@ -487,10 +527,32 @@ mod tests {
         p.custom = Some(CustomStatus { text: "hi".into(), ..Default::default() });
         p.games = vec![json!({ "type": 0, "name": "Game" })];
         p.spotify = Some(json!({ "type": 2, "name": "Spotify" }));
+        p.music = Some(json!({ "type": 2, "name": "some music" }));
         assert_eq!(p.local(0)["activities"], json!([]));
         p.status = "online".into();
         let names: Vec<_> = p.local(0)["activities"].as_array().unwrap().iter().map(|a| a["name"].clone()).collect();
-        assert_eq!(names, [json!("Custom Status"), json!("Game"), json!("Spotify")]);
+        assert_eq!(names, [json!("Custom Status"), json!("Game"), json!("Spotify"), json!("some music")]);
+    }
+
+    #[test]
+    fn music_hides_with_spotify_or_other_activities() {
+        let mut p = opened("online");
+        p.custom = Some(CustomStatus { text: "hi".into(), ..Default::default() });
+        assert!(!p.music_hidden(true, true), "the custom status doesn't count");
+        p.spotify = Some(json!({ "type": 2, "name": "Spotify" }));
+        assert!(p.music_hidden(true, false));
+        assert!(p.music_hidden(false, true));
+        assert!(!p.music_hidden(false, false));
+        p.spotify = None;
+        p.soundcloud = Some(json!({ "type": 2, "name": "SoundCloud" }));
+        assert!(p.music_hidden(true, false));
+        p.soundcloud = None;
+        p.detected = Some(json!({ "type": 0, "name": "Game" }));
+        assert!(!p.music_hidden(true, false));
+        assert!(p.music_hidden(false, true));
+        p.set_music_rich_presence(Some(json!({ "type": 2, "name": "Song" })));
+        p.hide_activities();
+        assert!(p.music.is_none());
     }
 
     #[test]

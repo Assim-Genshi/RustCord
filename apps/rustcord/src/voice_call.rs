@@ -1184,6 +1184,28 @@ impl RustCord {
         }
     }
 
+    /// MusicRichPresence (Rencord): while the plugin is on, configured and
+    /// sharing activity, the backend polls its scrobbler and puts what plays
+    /// into your presence (see `music_rich_presence`). Told when that changes
+    /// and after a new session, since a session starts with a bare presence.
+    pub fn music_presence_tick(&mut self) {
+        if self.demo {
+            return;
+        }
+        let wanted = if self.conn == crate::app::ConnState::Online && self.sharing_activity() {
+            self.rencord
+                .enabled(rencord::plugins::music_rich_presence::ID)
+                .and_then(|plugin| rencord::plugins::music_rich_presence::config(&plugin.settings))
+        } else {
+            None
+        };
+        if self.music_presence_sent.as_ref() == Some(&wanted) {
+            return;
+        }
+        self.music_presence_sent = Some(wanted.clone());
+        self.backend.send(Command::MusicRichPresence { config: wanted });
+    }
+
     /// Discord's "Share my activity" is on, as far as is known: not until the
     /// account's settings have arrived (READY doesn't carry them), so a game
     /// already running at start-up isn't shown while the answer is on its way.

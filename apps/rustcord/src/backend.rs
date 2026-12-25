@@ -196,6 +196,9 @@ pub enum Command {
     /// to (online, sharing activity, the switch on). Sent when that changes
     /// and after each new session; the system says when the song changes.
     SoundCloud { share: bool },
+    /// MusicRichPresence (Rencord): poll this scrobbler and put what plays in
+    /// your presence; `config` None stops polling and clears it.
+    MusicRichPresence { config: Option<rencord::plugins::music_rich_presence::Config> },
     /// Turn the camera on (this device id; "" = the first camera) or off, in the running call.
     Camera(Option<String>),
     /// Send a raw gateway payload (e.g. op 31, the soundboard sounds request).
@@ -1040,6 +1043,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     // "Listening to SoundCloud": a task of its own, told whether to share.
     let (soundcloud, soundcloud_rx) = unbounded_channel();
     tokio::spawn(crate::soundcloud::run(soundcloud_rx, presence.clone()));
+    // MusicRichPresence (Rencord): polled only while its config says so.
+    let (music_presence, music_presence_rx) = unbounded_channel();
+    tokio::spawn(crate::music_rich_presence::run(music_presence_rx, presence.clone()));
     // Bumped by every login: a look started under the last account doesn't
     // put its token or its track into the next one's.
     let spotify_login = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -1617,6 +1623,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             Command::SoundCloud { share } => {
                 let _ = soundcloud.send(crate::soundcloud::Msg::Share { on: share, http: http.clone() });
             }
+            Command::MusicRichPresence { config } => {
+                let _ = music_presence.send(crate::music_rich_presence::Msg { config, http: http.clone() });
+            }
             Command::HideActivities => {
                 spotify_login.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 rpc_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1627,6 +1636,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 // (Before the lock: a track found at this moment is then
                 // dropped, see `soundcloud::run`.)
                 let _ = soundcloud.send(crate::soundcloud::Msg::Share { on: false, http: http.clone() });
+                let _ = music_presence.send(crate::music_rich_presence::Msg { config: None, http: http.clone() });
                 if let Ok(mut p) = presence.lock() {
                     p.hide_activities();
                 }
