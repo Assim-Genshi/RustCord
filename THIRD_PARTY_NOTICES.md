@@ -15,8 +15,17 @@ of Vencord's
 (GPL-3.0, Copyright (c) 2023 Vendicated and contributors; authors AutumnVN,
 katlyn, pylix and TheKodeToad) and the
 [USRBG project](https://github.com/AutumnVN/usrbg) by AutumnVN. No Vencord code
-is copied. The banner list and images are served by usrgb.is-hardly.online and
+is copied. The banner list and images are served by usrbg.is-hardly.online and
 belong to their respective users and the USRBG project.
+
+## FakeMessage (Rencord plugin)
+
+Rencord's `FakeMessage` plugin recreates the behaviour of
+[elioflex/fakeMessage](https://github.com/elioflex/fakeMessage), which is
+licensed under GPL-3.0-or-later. That licence is incompatible with
+RustCord's PolyForm Noncommercial licence, so no code was copied: the plugin
+is an independent Rust implementation written from the original's documented
+behaviour and its author is credited in the plugin's `authors`.
 
 ## Serein
 

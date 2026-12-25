@@ -67,12 +67,9 @@ pub struct SelfPresence {
     detected: Option<Value>,
     spotify: Option<Value>,
     soundcloud: Option<Value>,
-<<<<<<< HEAD
     custom_rpc: Option<Value>,
-=======
     /// Rencord MusicRichPresence's listening/playing activity.
     music: Option<Value>,
->>>>>>> refs/pr/626
     idle_since: Option<u64>,
     afk: bool,
     afk_timeout: u32,
@@ -91,11 +88,8 @@ impl Default for SelfPresence {
             detected: None,
             spotify: None,
             soundcloud: None,
-<<<<<<< HEAD
             custom_rpc: None,
-=======
             music: None,
->>>>>>> refs/pr/626
             idle_since: None,
             afk: false,
             afk_timeout: 60,
@@ -161,7 +155,6 @@ impl SelfPresence {
         self.push();
     }
 
-<<<<<<< HEAD
     /// CustomRPC's activity (already shaped for the gateway); `None` clears
     /// it. Games, Spotify and SoundCloud stay as they are.
     pub fn set_custom_rpc(&mut self, activity: Option<Value>) {
@@ -172,11 +165,6 @@ impl SelfPresence {
         self.push();
     }
 
-    /// Nothing you play or listen to any more, all at once.
-    pub fn hide_activities(&mut self) {
-        self.games.clear();
-        (self.detected, self.spotify, self.soundcloud, self.custom_rpc) = (None, None, None, None);
-=======
     /// MusicRichPresence's activity (the Rencord plugin): sent only when it
     /// changed, and hidden like every other activity while invisible.
     pub fn set_music_rich_presence(&mut self, music: Option<Value>) {
@@ -199,8 +187,7 @@ impl SelfPresence {
     /// Nothing you play or listen to any more, all at once.
     pub fn hide_activities(&mut self) {
         self.games.clear();
-        (self.detected, self.spotify, self.soundcloud, self.music) = (None, None, None, None);
->>>>>>> refs/pr/626
+        (self.detected, self.spotify, self.soundcloud, self.custom_rpc, self.music) = (None, None, None, None, None);
         self.push();
     }
 
@@ -242,16 +229,12 @@ impl SelfPresence {
         all.extend(self.detected.iter().filter(|d| !self.games.iter().any(|g| g["name"] == d["name"])).cloned());
         all.extend(self.spotify.clone());
         all.extend(self.soundcloud.clone());
-<<<<<<< HEAD
+        all.extend(self.music.clone());
         // CustomRPC joins after one_game: it may be Playing too, and a game's
         // own Rich Presence must keep the place one_game gave it.
         let mut all = one_game(all);
         all.extend(self.custom_rpc.iter().cloned());
         all
-=======
-        all.extend(self.music.clone());
-        one_game(all)
->>>>>>> refs/pr/626
     }
 
     fn push(&self) {

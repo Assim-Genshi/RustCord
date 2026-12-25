@@ -410,7 +410,6 @@ fn plugin_window(ctx: &egui::Context, t: &Theme, i: usize, e: &Entry, words: &[S
     closed
 }
 
-<<<<<<< HEAD
 /// MicSoundboard's application audio source: a list of the other applications
 /// playing sound now, plus Off, with a Refresh button (the listing runs off
 /// the UI thread).
@@ -447,7 +446,8 @@ fn mic_app_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingDef, current
     }
     ui.add_space(8.0);
     out
-=======
+}
+
 /// CustomRPC's settings, grouped the way its many fields read best. Each
 /// group uses the same declarative widgets as every other plugin, so search
 /// highlighting and saved values work the same.
@@ -532,7 +532,6 @@ fn rpc_section(ui: &mut Ui, t: &Theme, i: usize, e: &Entry, words: &[String], as
             asked.changes.push((i, def.key, v));
         }
     }
->>>>>>> refs/pr/627
 }
 
 /// The plugins from files: each one's switch, and the warning to confirm
