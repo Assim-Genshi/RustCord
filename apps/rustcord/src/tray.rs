@@ -160,10 +160,19 @@ pub fn set_badge(_: isize, badge: Badge) {
 pub fn set_app_icon(_: isize, png_bytes: Option<&'static [u8]>) {
     use objc2::AnyThread;
     use objc2_app_kit::{NSApplication, NSImage};
-    use objc2_foundation::NSData;
+    use objc2_foundation::{NSBundle, NSData};
     let Some(mtm) = objc2::MainThreadMarker::new() else { return };
     let app = NSApplication::sharedApplication(mtm);
-    let Some(bytes) = png_bytes else {
+    // Inside RustCord.app, Default leaves the bundle's RustCord.icns in the
+    // Dock. Run unbundled (cargo run, --demo in development) there is no
+    // bundle icon, so show the embedded Default icon instead of the generic
+    // executable icon macOS would give it.
+    let bundled = {
+        let path = NSBundle::mainBundle().bundlePath().to_string();
+        std::path::Path::new(path.trim_end_matches('/')).extension().is_some_and(|ext| ext == "app")
+    };
+    let bytes = png_bytes.or_else(|| (!bundled).then(|| crate::ui::app_icon::default_spec().bytes));
+    let Some(bytes) = bytes else {
         // SAFETY: called on the main thread; nil restores the bundle's own icon.
         unsafe { app.setApplicationIconImage(None) };
         return;

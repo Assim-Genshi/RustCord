@@ -937,9 +937,7 @@ impl RustCord {
         crate::features::apply_zoom(&cc.egui_ctx, prefs.zoom);
         crate::features::own_zoom_keys(&cc.egui_ctx);
         crate::features::apply_prefs(&prefs);
-        if !prefs.app_icon.is_default() {
-            crate::tray::set_app_icon(0, prefs.app_icon.custom_bytes());
-        }
+        crate::tray::set_app_icon(0, prefs.app_icon.custom_bytes());
         // Kept from the last run, like Discord's MediaEngineStore.
         let (self_mute, self_deaf) = (prefs.self_mute, prefs.self_deaf);
         let Launch { accounts, session } = launch;

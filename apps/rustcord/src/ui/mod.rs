@@ -346,9 +346,7 @@ impl RustCord {
                         } else if u == "discover:" {
                             egui::Image::new(add_server::tinted_svg("title-discover", add_server::RAIL_DISCOVER, t.interactive_normal)).paint_at(ui, r);
                         } else if u == "logo:" {
-                            let c = t.interactive_normal;
-                            let rgb = (c.r() as u32) << 16 | (c.g() as u32) << 8 | c.b() as u32;
-                            egui::Image::new(brand_icons::discord_logo(rgb)).paint_at(ui, r);
+                            home_button::paint_logo(ui, r);
                         } else {
                             egui::Image::new(u).rounding(4.0).paint_at(ui, r);
                         }

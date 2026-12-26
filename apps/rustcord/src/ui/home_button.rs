@@ -9,13 +9,25 @@
 use crate::style::Theme;
 use eframe::egui::{self, Color32, Rect, TextureHandle, TextureOptions, Ui};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// RustCord's logo (assets/rustcord.svg).
 const LOGO: &[u8] = include_bytes!("../../assets/rustcord.svg");
 
 /// The logo's box on the 40 px tile (Discord's logo is 24 px there too).
 const LOGO_SIZE: f32 = 24.0;
+
+/// The logo's own width / height, from the SVG's viewBox (not assumed square:
+/// the logo isn't, and drawing it into a square box squishes it).
+fn logo_aspect() -> f32 {
+    static ASPECT: OnceLock<f32> = OnceLock::new();
+    *ASPECT.get_or_init(|| {
+        use resvg::usvg::TreeParsing;
+        resvg::usvg::Tree::from_data(LOGO, &resvg::usvg::Options::default())
+            .map(|tree| tree.size.width() / tree.size.height())
+            .unwrap_or(1.0)
+    })
+}
 
 /// The tiles behind the logo RustCord can use. ([`TILE`] picks one; the
 /// others stay to swap in.)
@@ -101,6 +113,24 @@ fn logo_px(pixels_per_point: f32, scale: f32) -> u32 {
     (LOGO_SIZE * pixels_per_point * super::dock::sharp_step(scale)).round().max(1.0) as u32
 }
 
+/// Draw the logo fitted inside `box_rect`, keeping its own aspect ratio and
+/// centred.
+fn paint_texture(ui: &Ui, box_rect: Rect, tex: &TextureHandle) {
+    let aspect = logo_aspect();
+    let (w, h) = (box_rect.width(), box_rect.height());
+    let (w, h) = if w / h > aspect { (h * aspect, h) } else { (w, w / aspect) };
+    let r = Rect::from_center_size(box_rect.center(), egui::vec2(w, h));
+    ui.painter().image(tex.id(), r, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+}
+
+/// Draw RustCord's logo centred in `box_rect`, at its own aspect ratio.
+pub fn paint_logo(ui: &Ui, box_rect: Rect) {
+    let px = (box_rect.width().max(box_rect.height()) * ui.ctx().pixels_per_point()).round().max(1.0) as u32;
+    if let Some(tex) = logo(ui.ctx(), px) {
+        paint_texture(ui, box_rect, &tex);
+    }
+}
+
 /// Paint the Home tile at `rest` (as laid out; the Dock's transform, if any,
 /// is applied around this), drawn `scale` times its size, `hot` while
 /// hovered or selected.
@@ -111,7 +141,7 @@ pub fn paint(ui: &Ui, t: &Theme, rest: Rect, scale: f32, hot: bool) {
     }
     let Some(tex) = logo(ui.ctx(), logo_px(ui.ctx().pixels_per_point(), scale)) else { return };
     let r = ui.painter().round_rect_to_pixels(Rect::from_center_size(rest.center(), egui::vec2(LOGO_SIZE, LOGO_SIZE)));
-    ui.painter().image(tex.id(), r, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+    paint_texture(ui, r, &tex);
 }
 
 #[cfg(test)]
@@ -173,16 +203,21 @@ mod tests {
         }
     }
 
-    /// The logo rasterises: orange face, a black eye, transparent corners.
+    /// The logo rasterises at the SVG's own aspect ratio: orange face,
+    /// cut-out eyes, transparent corners. (The logo isn't square any more;
+    /// the square test was what squished it on the Home tile.)
     #[test]
     fn logo_rasterises() {
+        let aspect = logo_aspect();
+        assert!((aspect - 3255.0 / 2743.0).abs() < 0.001, "{aspect}");
         let img = egui_extras::image::load_svg_bytes_with_size(LOGO, Some(egui::SizeHint::Size(48, 48))).unwrap();
-        assert_eq!(img.size, [48, 48]);
-        let at = |x: usize, y: usize| img.pixels[y * 48 + x];
+        assert_eq!(img.size[0], 48);
+        let got = img.size[0] as f32 / img.size[1] as f32;
+        assert!((got - aspect).abs() < 0.03, "{got} vs {aspect} ({:?})", img.size);
+        let at = |x: usize, y: usize| img.pixels[y * img.size[0] + x];
         assert_eq!(at(0, 0).a(), 0);
-        let face = at(24, 12);
+        let face = at(24, 20);
         assert!(face.r() > 230 && face.g() < 100 && face.b() < 30, "{face:?}");
-        let eye = at(18, 28);
-        assert!(eye.r() < 40 && eye.g() < 40 && eye.a() > 250, "{eye:?}");
+        assert_eq!(at(17, 27).a(), 0, "the eye is a cut-out");
     }
 }
